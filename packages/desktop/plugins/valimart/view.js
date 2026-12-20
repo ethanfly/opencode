@@ -336,6 +336,8 @@ function renderHeader(env, compact) {
                     weight: "medium",
                     lineHeight: 18,
                     color: "text-weak",
+                    wrap: true,
+                    grow: 1,
                 }),
             ]),
         )
@@ -372,7 +374,7 @@ function renderHeader(env, compact) {
             )
         }
     }
-    return ui.row({ w: "full", gap: compact ? 10 : 14, align: "center" }, [
+    return ui.row({ w: "full", gap: compact ? 10 : 14, align: "center", wrap: true }, [
         ui.image(
             {
                 key: "valimart-logo",
@@ -386,7 +388,7 @@ function renderHeader(env, compact) {
             [ui.icon("valimart", { size: compact ? 22 : 28, color: "accent" })],
         ),
         ui.col({ grow: 1, minW: 140, gap: 2 }, titleColumn),
-        ui.row({ gap: 6, align: "center", wrap: compact ? false : true, shrink: false }, actionChildren),
+        ui.row({ gap: 6, align: "center", wrap: true, shrink: true }, actionChildren),
     ])
 }
 
@@ -548,8 +550,12 @@ function modelsView(env) {
         const protocol = machine.text(model.protocol || machine.asArray(model.protocols).join(" / "), "chat-completions")
         const levels = machine.asArray(model.reasoningLevels).filter((level) => typeof level === "string" && level)
         const isDefault = data.default === id
+        const isImageGeneration = protocol === "images"
         const badges = [
             pill(protocol, { key: `model-protocol-${id}`, icon: "code" }),
+            ...(isImageGeneration
+                ? [pill(I18n.T("models.imageGeneration"), { key: `model-imagegen-${id}`, icon: "photo", tone: "success" })]
+                : []),
             ...(model.supportsImage
                 ? [pill(I18n.T("models.image"), { key: `model-image-${id}`, icon: "photo", tone: "accent" })]
                 : []),
@@ -576,8 +582,22 @@ function modelsView(env) {
                       ]
                     : []),
                 ui.row({ w: "full", gap: 12, wrap: true }, [
-                    ui.text(I18n.T("models.context", { value: machine.formatNumber(model.contextWindow || 0) }), MUTED),
-                    ui.text(I18n.T("models.output", { value: machine.formatNumber(model.maxOutputTokens || 0) }), MUTED),
+                    ui.text(
+                        I18n.T("models.context", {
+                            value: model.contextWindow
+                                ? machine.formatNumber(model.contextWindow)
+                                : I18n.T("models.notApplicable"),
+                        }),
+                        MUTED,
+                    ),
+                    ui.text(
+                        I18n.T("models.output", {
+                            value: model.maxOutputTokens
+                                ? machine.formatNumber(model.maxOutputTokens)
+                                : I18n.T("models.notApplicable"),
+                        }),
+                        MUTED,
+                    ),
                 ]),
                 ...(levels.length
                     ? [ui.text(I18n.T("models.reasoning", { levels: levels.join(" · ") }), { ...MUTED, color: "text-weak" })]

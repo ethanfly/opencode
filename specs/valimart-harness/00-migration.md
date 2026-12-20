@@ -26,7 +26,7 @@ The source product identity is:
 | --- | --- | --- | --- |
 | Employee gateway: login, sessions, sign-out, discovery | Gateway backend + client sign-in plugin | `company/gateway` | `GET /healthz`, employee login, client session, origin/CSRF rules |
 | Company model endpoints and catalogs | Provider/model transform in server plugin | `company/gateway`, `packages/core/src/plugin/valimart` | Admin endpoint save, `/desk/model-api/v1/models`, employee session model list |
-| Employee model protocols (Chat Completions, Responses, Messages, Images) | Gateway proxies `/desk/model-api/*` | `company/gateway` | Protocol smoke and one-model chat |
+| Employee model protocols (Chat Completions, Responses, Messages, Images) | Gateway proxies `/desk/model-api/*`; plugin registers chat models as chat and `images` models as `type: "image"` with the images provider package | `company/gateway`, `packages/core/src/plugin/valimart` | Protocol smoke and one-model chat; image models stay out of session chat selection and are available to image generation tools; the catalog UI marks image generation models and shows `—` for inapplicable token limits |
 | KRouter company/role/personal memory | Server memory runtime and provider tools | `company/gateway`, `company/upstream/krouter` | Embedded/external modes, scoped recall/write |
 | Automatic memory, reminders, summaries | Server plugin hooks + gateway memory engine | `company/gateway` | Recall scope, write confirmation, background health |
 | ZenTao tasks | Server task tools + TUI page + desktop panel | `company/gateway`, `packages/core/src/plugin/valimart`, `packages/tui/src/feature-plugins/valimart`, `packages/desktop/plugins/valimart` | List/detail, search, actions, confirmation |
@@ -36,6 +36,7 @@ The source product identity is:
 | Gateway discovery (Ed25519 signed broadcast) | Server client + desktop/TUI status | `company/gateway/discovery.mjs` | Local and signed discovery, trust and retry |
 | Usage statistics | Gateway writer + TUI/Desktop panels | `company/gateway` | Employee and endpoint usage, time ranges |
 | Shared skills and MCP config | Gateway config + server plugin | `company/gateway` | Client receives shared catalog without replacing local config |
+| Company web search | AnySearch provider on `/desk/tool-api/v1/search` while signed in | `company/gateway`, `packages/core/src/plugin/valimart` | Provider appears only with an employee session, never replaces a locally selected default, filters non-http(s) URLs, and disappears after logout/401 |
 | Employee auth boundary | Session plugin + policy/provider integration | `packages/core/src/plugin/valimart` | No legacy OAuth paths, gateway-only session |
 | FastSH command runner (optional) | Local MCP registration when `VALIMART_FASTSH_PATH` is set | `packages/core/src/plugin/valimart/index.ts` | FastSH exposes `run`, `run_batch`, `session` through the host MCP manager |
 | Browser automation | Upstream native browser plugin and browser MCP tools | `packages/desktop/plugins/browser` | Browser pane, tabs, screenshots, page actions; no WebView added by Valimart |
@@ -168,6 +169,7 @@ company/gateway
   settings pages.
 - Desktop fixture/story exercises sign-in, panels, sidebar, settings, and dialog layout.
 - Configuration tests prove canonical `valimart-harness` paths and legacy compatibility.
+- `bun run --cwd packages/core script/test.ts test/plugin/valimart.test.ts` proves credential isolation, image model typing, catalog separation, AnySearch cleanup/filtering, local search-default preservation, and 401 session drop without retry.
 
 ## Desktop workbench and settings acceptance
 

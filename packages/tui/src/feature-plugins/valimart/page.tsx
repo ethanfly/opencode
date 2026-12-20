@@ -404,6 +404,7 @@ const PROTOCOL_LABEL: Record<string, string> = {
   "chat-completions": "Chat Completions",
   responses: "Responses",
   messages: "Messages",
+  images: "图片生成",
 }
 
 function ModelsSection(props: { context: Plugin.Context; store: ValimartStore }) {
@@ -480,6 +481,9 @@ function ModelsSection(props: { context: Plugin.Context; store: ValimartStore })
                         <Show when={model.supportsImage}>
                           <Badge label="支持图片" tone="success" />
                         </Show>
+                        <Show when={model.protocol === "images"}>
+                          <Badge label="图片生成" tone="info" />
+                        </Show>
                       </box>
                       <text fg={theme.text.muted} wrapMode="none">
                         {model.id}
@@ -487,8 +491,8 @@ function ModelsSection(props: { context: Plugin.Context; store: ValimartStore })
                       <text fg={theme.text.faint} wrapMode="word">
                         协议：{PROTOCOL_LABEL[model.protocol] ?? model.protocol}
                         {model.protocols?.length ? `（${model.protocols.join(" / ")}）` : ""}
-                        {"　"}上下文：{formatNumber(model.contextWindow)}
-                        {"　"}最大输出：{formatNumber(model.maxOutputTokens)}
+                        {"　"}上下文：{model.contextWindow ? formatNumber(model.contextWindow) : "—"}
+                        {"　"}最大输出：{model.maxOutputTokens ? formatNumber(model.maxOutputTokens) : "—"}
                         {model.reasoningLevels?.length ? `　推理档位：${model.reasoningLevels.join(" / ")}` : ""}
                       </text>
                     </box>

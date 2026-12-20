@@ -375,7 +375,8 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     actions.openBrowserSettings = () => {
-        Layout.OpenSettings("browser")
+        // 跨插件设置页需使用宿主全限定键，避免被归一化为 valimart.browser。
+        Layout.OpenSettings("browser.browser")
     }
 
     actions.openToolSettings = () => {

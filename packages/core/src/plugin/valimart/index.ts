@@ -8,6 +8,7 @@ import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { Skill } from "@opencode/schema/skill"
 import { Valimart } from "@opencode/schema/valimart"
+import { WebSearch } from "@opencode/schema/websearch"
 import { Effect, Option, Schema } from "effect"
 import { Credential } from "../../credential.js"
 import { Variant } from "../../variant.js"
@@ -38,6 +39,8 @@ const CHAT_PROTOCOLS = new Set(["chat-completions", "responses", "messages"])
 const PROVIDER_PACKAGE = "@opencode/ai/providers/openai-compatible"
 const RESPONSES_PACKAGE = "@opencode/ai/providers/openai-compatible/responses"
 const MESSAGES_PACKAGE = "@opencode/ai/providers/anthropic-compatible"
+const IMAGES_PACKAGE = "@opencode/ai/providers/openai-compatible/images"
+const VALIMART_SEARCH_ID = WebSearch.ID.make("valimart")
 
 type OriginSource = "environment" | "manual" | "local" | "discovery"
 type Notice = { readonly id: number; readonly taskId?: number; readonly title?: string }
@@ -129,6 +132,7 @@ export const Plugin = define({
     const reloadProjections = Effect.fn("ValimartPlugin.reloadProjections")(function* () {
       yield* ctx.provider.reload()
       yield* ctx.model.reload()
+      yield* ctx.websearch.reload()
       yield* ctx.skill.reload()
       yield* ctx.mcp.reload()
       yield* ctx.tool.reload()
@@ -151,7 +155,9 @@ export const Plugin = define({
 
     const refreshCatalog = Effect.fn("ValimartPlugin.refreshCatalog")(function* () {
       if (!state.token || !state.origin) return
-      const reply = yield* request("/desk/model-api/v1/models?view=chat")
+      // 目录必须包含 images 协议模型，否则宿主生图工具找不到公司生图模型；
+      // 会话模型选择器和默认模型仍只允许聊天协议，避免生图模型污染聊天目录。
+      const reply = yield* request("/desk/model-api/v1/models")
       if (reply.status === 401) {
         yield* dropSession()
         return
@@ -169,9 +175,12 @@ export const Plugin = define({
         yield* publish()
         return
       }
-      state.models = catalog.data.filter((model) => CHAT_PROTOCOLS.has(model.protocol))
+      state.models = catalog.data
       state.defaultModel =
-        catalog.default && state.models.some((model) => model.id === catalog.default) ? catalog.default : undefined
+        catalog.default &&
+        state.models.some((model) => model.id === catalog.default && CHAT_PROTOCOLS.has(model.protocol))
+          ? catalog.default
+          : undefined
       state.gatewayHealth = catalog.status
       state.lastError = undefined
       yield* ctx.provider.reload()
@@ -554,8 +563,10 @@ export const Plugin = define({
       if (!state.token || !state.origin || state.models.length === 0) return
       const providerID = Provider.ID.make(PROVIDER_ID)
       const models: Model.Info[] = state.models.map((entry) => {
-        const packageName =
-          entry.protocol === "responses"
+        const image = entry.protocol === "images"
+        const packageName = image
+          ? IMAGES_PACKAGE
+          : entry.protocol === "responses"
             ? RESPONSES_PACKAGE
             : entry.protocol === "messages"
               ? MESSAGES_PACKAGE
@@ -564,22 +575,28 @@ export const Plugin = define({
           id: Model.ID.make(entry.id),
           modelID: Model.ID.make(entry.id),
           providerID,
+          // OpenCode 只有显式声明 type=image 才会把模型排除出会话聊天列表并供生图工具检索。
+          ...(image ? { type: "image" as const } : {}),
           name: entry.name || entry.id,
           package: packageName,
-          capabilities: {
-            tools: true,
-            input: ["text", ...(entry.supportsImage ? ["image"] : [])],
-            output: ["text"],
-          },
+          capabilities: image
+            ? { tools: false, input: ["text"], output: ["image"] }
+            : {
+                tools: true,
+                input: ["text", ...(entry.supportsImage ? ["image"] : [])],
+                output: ["text"],
+              },
           variants: [],
           time: { released: 0 },
           cost: [],
           status: "active",
           enabled: true,
-          limit: {
-            context: entry.contextWindow ?? 200_000,
-            output: entry.maxOutputTokens ?? 32_000,
-          },
+          limit: image
+            ? { context: entry.contextWindow ?? 0, output: entry.maxOutputTokens ?? 0 }
+            : {
+                context: entry.contextWindow ?? 200_000,
+                output: entry.maxOutputTokens ?? 32_000,
+              },
         }
         const levels = (entry.reasoningLevels ?? []).filter((level) => level && level !== "default")
         const variants = levels.length ? Variant.resolve(base, [{ type: "effort", values: levels }]) : []
@@ -614,6 +631,45 @@ export const Plugin = define({
     yield* ctx.model.transform((models) => {
       if (state.defaultModel && state.models.some((model) => model.id === state.defaultModel))
         models.default.set(PROVIDER_ID, state.defaultModel)
+    })
+
+    // 公司模式下网页搜索统一走网关 AnySearch；退出登录后移除该提供方，
+    // 让宿主回到本地已配置的搜索提供方，而不是继续持有失效会话。
+    yield* ctx.websearch.transform((editor) => {
+      if (!state.token || !state.origin) return
+      editor.add({
+        id: VALIMART_SEARCH_ID,
+        name: "Valimart AnySearch",
+        execute: (input) =>
+          Effect.gen(function* () {
+            const reply = yield* request("/desk/tool-api/v1/search", {
+              method: "POST",
+              json: { query: input.query },
+            })
+            if (reply.status === 401) yield* dropSession()
+            if (!reply.ok) {
+              return yield* Effect.fail(new Error(replyResult(reply).message ?? "公司网页搜索暂不可用。"))
+            }
+            const body =
+              reply.body && typeof reply.body === "object"
+                ? (reply.body as { results?: unknown })
+                : undefined
+            const rows = Array.isArray(body?.results) ? body.results : []
+            const results: WebSearch.Result[] = []
+            for (const row of rows) {
+              if (!row || typeof row !== "object") continue
+              const item = row as { url?: unknown; title?: unknown; description?: unknown }
+              if (typeof item.url !== "string" || !/^https?:\/\//i.test(item.url)) continue
+              results.push({
+                url: item.url,
+                ...(typeof item.title === "string" && item.title ? { title: item.title } : {}),
+                ...(typeof item.description === "string" && item.description ? { content: item.description } : {}),
+                time: {},
+              })
+            }
+            return results
+          }),
+      })
     })
 
     yield* ctx.skill.transform((editor) => {
