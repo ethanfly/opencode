@@ -165,12 +165,59 @@ company/gateway
 - `bun run check` and affected package checks pass.
 - `cd packages/desktop && pwsh scripts/guardrails.ps1` passes for desktop changes.
 - Company gateway process starts and `/healthz` succeeds.
-- TUI story and live server exercise sign-in, model list, ZenTao list, company drive, and
-  settings pages.
+- TUI story `valimart` (`OPENCODE_STORY=valimart`) renders the real `ValimartPage`
+  with an in-memory fixture store and exercises sign-in, the company workbench
+  overview, model list, memory, ZenTao list/detail, notices, shared skills/MCP,
+  usage, and the settings page without touching the signed-in user's credentials
+  or gateway origin. The fixture rejects an empty or explicitly wrong password
+  and shows the gateway error inline on the settings page.
+- The live server RPC exercises sign-in, model catalog, memory, ZenTao tasks and
+  actions, notices, shared configuration, usage, sign-out, and gateway `401`
+  cleanup.
 - Desktop fixture/story exercises sign-in, panels, sidebar, settings, and dialog layout.
 - Configuration tests prove canonical `valimart-harness` paths and legacy compatibility.
 - Global path tests prove `valimart-harness` data/cache/config/state roots across the util layer, SDK service discovery, CLI service registration/debug paths, and remote shell output storage.
-- `bun run --cwd packages/core script/test.ts test/plugin/valimart.test.ts` proves credential isolation, image model typing, catalog separation, AnySearch cleanup/filtering, local search-default preservation, and 401 session drop without retry.
+- `bun run --cwd packages/core script/test.ts test/plugin/valimart.test.ts` proves credential isolation, image model typing, catalog separation, AnySearch cleanup/filtering, local search-default preservation, 401 session drop without retry, gateway RPC data paths, and automatic memory:
+  - prompt recall is injected into the session context only as reference text;
+  - a successful turn is recorded with the same `turnID` and body retried once
+    after a `5xx`, then sealed once;
+  - a `#不记` / `#no-memory` prompt sends only the fixed tombstone, never the user
+    text, suppresses recall/record/seal for that session, and the exclusion
+    survives a new plugin instance sharing the same storage;
+  - a `401` during automatic memory drops the employee session.
+
+## Legacy 4.0 specification coverage
+
+Every file under `specs/valimart-harness/legacy-4.0/` maps to a 5.0 owner. The
+mapping is intentionally capability-level: upstream OpenCode owns the generic
+chat, composer, workspace, review, and working-indicator surfaces, while the
+gateway, server plugin, TUI plugin, and desktop plugin own Valimart-specific
+behavior.
+
+| Legacy 4.0 specification | 5.0 owner and result |
+| --- | --- |
+| `employee-gateway.md` | Gateway employee/session routes + `valimart.harness` server plugin login/logout/discover RPC + TUI/desktop gateway status and sign-in flows |
+| `gateway-discovery.md` | Gateway signed multicast discovery + server plugin `discoverMulticast`/`discover` RPC |
+| `embedded-memory-services.md` | Gateway embedded KRouter/Python configuration and admin pages |
+| `memory-panel.md` | Gateway `/desk/memory*` API + server plugin memory RPC + TUI memory tab and desktop memory tab |
+| `automatic-memory.md` | Gateway automatic-memory API/store + server plugin `memory.ts` hooks/tools + TUI/desktop memory status and privacy exclusion |
+| `model-endpoints.md` | Gateway model registry and admin endpoint configuration + server plugin provider registration |
+| `model-options.md` | Gateway per-model options/capacity defaults + server plugin model limits, image capability, reasoning variants, and `defaultVariant` |
+| `model-selection.md` | Gateway catalog/default selection + server plugin chat/image catalog separation and default-model transform |
+| `model-service.md` | Gateway model proxy protocols (chat completions, responses, messages, images) + server plugin protocol package mapping |
+| `portal-tools.md` | Gateway AnySearch/image tool API + server plugin AnySearch provider and image model typing |
+| `admin-service-pages.md` | Gateway admin console pages and APIs (served standalone by `company/gateway`) |
+| `company-settings.md` | Gateway `/desk/settings` and admin settings pages; desktop settings keeps the admin/company links under extensions |
+| `share-management.md` | Gateway admin skill/MCP registration + `/desk/share-config` + server plugin skill/MCP projections + TUI/desktop shared tabs |
+| `shared-runtime.md` | Server plugin skill/MCP projections with local configuration precedence and logout cleanup |
+| `gateway-usage-statistics.md` | Gateway usage ledger `/desk/api/usage` + server plugin usage RPC + TUI/desktop usage tabs |
+| `zentao-channel.md` | Gateway ZenTao REST/MySQL/native actions/notices + server plugin task tools/RPC + TUI/desktop task tabs and action forms |
+| `desktop-release.md` | Upstream OpenCode desktop updater/release flow with Valimart product paths; gateway client release endpoint remains available. Rust internal crate/app IDs stay upstream-compatible for update and data migration, not user-visible branding. |
+| `review.md` | Upstream OpenCode desktop review/diff surface; no Valimart-specific review service |
+| `reasoning-default-display.md` | Upstream composer variant presentation; server plugin exposes gateway-configured reasoning levels and `defaultVariant` |
+| `working-indicator.md` | Upstream TUI/desktop working indicator; Valimart contributes only gateway status via the TUI status slot and desktop titlebar pill |
+| `workspace.md` | Upstream OpenCode workspace UI and authenticated server-side credential boundary; desktop/TUI never receive employee tokens; remote-control auth follows upstream Host attachment semantics |
+| `email-client.md` | Intentionally removed: external MCP-capable mail clients are used instead; no sidebar, settings, command, or dependency is restored |
 
 ## Desktop workbench and settings acceptance
 

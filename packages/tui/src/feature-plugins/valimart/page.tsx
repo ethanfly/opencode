@@ -1828,6 +1828,9 @@ function SettingsSection(props: { context: Plugin.Context; store: ValimartStore 
   return (
     <box flexDirection="column" flexGrow={1} gap={1} padding={1}>
       <SectionHeader title="公司网关设置" subtitle="配置网关地址、重新发现网关，以及登录或退出员工账号。" />
+      <Show when={status()?.lastError}>
+        {(message) => <ErrorState message={message()} />}
+      </Show>
       <Show
         when={status()}
         fallback={

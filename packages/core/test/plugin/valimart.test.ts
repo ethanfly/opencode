@@ -1,18 +1,27 @@
 import { expect } from "bun:test"
+import { SystemPart } from "@opencode/ai/effect"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { KV } from "@opencode/core/kv"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { ValimartPlugin } from "@opencode/core/plugin/valimart/index"
+import type { Reply, RequestInput } from "@opencode/core/plugin/valimart/client"
+import { attachAutomaticMemory } from "@opencode/core/plugin/valimart/memory"
 import { Rpc } from "@opencode/core/rpc"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
 import { WebSearch } from "@opencode/core/websearch"
+import type { SessionHooks } from "@opencode/plugin/effect/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { Valimart } from "@opencode/schema/valimart"
 import { Effect } from "effect"
 import { withEnv } from "../fixture/env"
 import { testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -67,6 +76,12 @@ const withGateway = <A, E, R>(run: (origin: string, state: GatewayState) => Effe
         catalogRequests: 0,
         deleteRequests: 0,
         searchRequests: 0,
+        recalls: [],
+        turns: [],
+        seals: [],
+        notes: [],
+        taskActions: [],
+        turnFailures: 0,
       }
       const server = Bun.serve({
         port: 0,
@@ -99,8 +114,113 @@ const withGateway = <A, E, R>(run: (origin: string, state: GatewayState) => Effe
             if (state.forceCatalogUnauthorized) return json({ error: { message: "expired" } }, 401)
             return json(catalog)
           }
-          if (url.pathname === "/desk/share-config") return json({ skills: [], mcpServers: [] })
-          if (url.pathname === "/desk/notices") return json({ items: [] })
+          if (url.pathname === "/desk/share-config") {
+            return json({
+              skills: [{ name: "company-skill", content: "# 公司技能" }],
+              mcpServers: [{ name: "company-mcp", type: "remote", url: "https://mcp.example.test" }],
+            })
+          }
+          if (url.pathname === "/desk/memory" && request.method === "GET") {
+            const scope = url.searchParams.get("scope") ?? "personal"
+            const query = url.searchParams.get("query")?.trim()
+            return query
+              ? json({ scope, refused: false, page: "部署流程", how: "先运行检查再推送", confidence: "high" })
+              : json({ overview: `${scope} 记忆概览` })
+          }
+          if (url.pathname === "/desk/memory/note" && request.method === "POST") {
+            const form = new URLSearchParams(await request.text())
+            state.notes.push({ scope: form.get("scope") ?? undefined, text: form.get("text") ?? undefined })
+            return json({ scope: form.get("scope"), run: { id: "run-1" } })
+          }
+          if (url.pathname === "/desk/memory/automatic/status" && request.method === "GET") {
+            return json({ enabled: true, pendingTurns: 1, lastRun: "2026-12-20 10:00" })
+          }
+          if (url.pathname === "/desk/memory/automatic/recall" && request.method === "POST") {
+            state.recalls.push(await request.json())
+            return json({
+              enabled: true,
+              memories: [{ scope: "personal", page: "部署流程", how: "先运行检查再推送", confidence: "high" }],
+            })
+          }
+          if (url.pathname === "/desk/memory/automatic/turn" && request.method === "POST") {
+            const body = await request.json()
+            state.turns.push(body)
+            if (state.turnFailures > 0) {
+              state.turnFailures--
+              return json({ error: { message: "temporarily unavailable" } }, 503)
+            }
+            return json({ accepted: true })
+          }
+          if (url.pathname === "/desk/memory/automatic/seal" && request.method === "POST") {
+            state.seals.push(await request.json())
+            return json({ accepted: true })
+          }
+          if (url.pathname === "/desk/tasks" && request.method === "GET") {
+            return json({
+              kind: "list",
+              page: Number(url.searchParams.get("page") ?? 1),
+              total: 1,
+              limit: 20,
+              hasNative: true,
+              canBind: true,
+              tasks: [{ id: 42, title: "迁移验收", status: "进行中", deadline: "2026-12-31" }],
+            })
+          }
+          if (url.pathname === "/desk/tasks/binding") {
+            if (request.method === "GET") return json({ kind: "binding", canBind: true })
+            if (request.method === "POST") {
+              await request.json()
+              return json({ kind: "saved" })
+            }
+          }
+          if (url.pathname === "/desk/tasks/native" && request.method === "GET") {
+            return json({ url: "https://zentao.example.test/tasks" })
+          }
+          if (url.pathname === "/desk/tasks/42/native" && request.method === "GET") {
+            return json({ url: "https://zentao.example.test/task-42" })
+          }
+          if (url.pathname === "/desk/tasks/42" && request.method === "GET") {
+            return json({
+              kind: "detail",
+              id: 42,
+              title: "迁移验收",
+              description: "验收任务",
+              facts: [{ label: "状态", value: "进行中" }],
+              forms: [],
+              team: [],
+              activity: [],
+              hasNative: true,
+            })
+          }
+          if (url.pathname === "/desk/tasks/42/comment" && request.method === "POST") {
+            const fields = await request.json()
+            state.taskActions.push({ id: 42, action: "comment", fields })
+            return json({ kind: "saved" })
+          }
+          if (url.pathname === "/desk/notices" && request.method === "GET") {
+            return json({ items: [{ id: 7, taskId: 42, title: "任务指派" }] })
+          }
+          if (url.pathname === "/desk/notices/ack" && request.method === "POST") {
+            await request.text()
+            return new Response(null, { status: 204 })
+          }
+          if (url.pathname === "/desk/api/usage" && request.method === "GET") {
+            return json({
+              state: "ready",
+              range: url.searchParams.get("range") ?? "30d",
+              totals: { requestCount: 2, inputTokens: "1234", outputTokens: "567" },
+              byModel: [
+                {
+                  model: "chat-1",
+                  protocol: "chat-completions",
+                  requestCount: 2,
+                  inputTokens: "1234",
+                  outputTokens: "567",
+                },
+              ],
+              allTime: { requestCount: 2, inputTokens: "1234", outputTokens: "567" },
+            })
+          }
           if (url.pathname === "/desk/tool-api/v1/search" && request.method === "POST") {
             state.searchRequests++
             return json({
@@ -127,6 +247,12 @@ type GatewayState = {
   catalogRequests: number
   deleteRequests: number
   searchRequests: number
+  recalls: unknown[]
+  turns: unknown[]
+  seals: unknown[]
+  notes: Array<{ scope?: string; text?: string }>
+  taskActions: Array<{ id: number; action: string; fields: unknown }>
+  turnFailures: number
 }
 
 const startPlugin = Effect.gen(function* () {
@@ -184,9 +310,9 @@ it.live("keeps the employee token in credentials and cleans providers on logout"
 
           const listed = yield* client.models({})
           expect(listed.ok).toBe(true)
-          expect(typeof listed.data === "object" && listed.data !== null ? JSON.stringify(listed.data) : "").not.toContain(
-            sessionToken,
-          )
+          expect(
+            typeof listed.data === "object" && listed.data !== null ? JSON.stringify(listed.data) : "",
+          ).not.toContain(sessionToken)
 
           const chatModels = yield* models.available()
           expect(chatModels.map((model) => String(model.id))).toEqual(["chat-1"])
@@ -259,4 +385,370 @@ it.live("drops the session on a gateway 401 without retrying the request", () =>
         }),
     ),
   ),
+)
+
+it.live("serves every workbench RPC and runs automatic memory through the live plugin", () =>
+  withGateway((origin, gateway) =>
+    withEnv(
+      {
+        VALIMART_GATEWAY_ORIGIN: origin,
+        HUILIMA_GATEWAY_ORIGIN: undefined,
+        VALIMART_FASTSH_PATH: undefined,
+      },
+      () =>
+        Effect.gen(function* () {
+          const client = yield* startPlugin
+          const hooks = yield* PluginHooks.Service
+          const sessions = yield* Session.Service
+
+          yield* eventually(client.status({}), (status) => status.phase === "signed-out")
+          const signedIn = yield* client.login({
+            account: "alice",
+            password: "right-password",
+          })
+          expect(signedIn.phase).toBe("ready")
+
+          const models = yield* client.models({})
+          const list = yield* client.tasks({ page: 1 })
+          const detail = yield* client.task({ id: 42 })
+          const action = yield* client.taskAction({
+            id: 42,
+            action: "comment",
+            fields: { comment: "验收通过", confirm: 1 },
+          })
+          const native = yield* client.taskNative({ id: 42 })
+          const binding = yield* client.taskBinding({})
+          const bound = yield* client.taskBind({
+            account: "zentao-user",
+            password: "zentao-pass-demo",
+          })
+          const memory = yield* client.memory({ scope: "personal", query: "部署" })
+          const overview = yield* client.memory({ scope: "company" })
+          const note = yield* client.memoryNote({ scope: "personal", text: "新的验收便笺" })
+          const memoryStatus = yield* client.memoryStatus({})
+          const notices = yield* client.notices({})
+          const ack = yield* client.noticeAck({ id: 7 })
+          const share = yield* client.shareConfig({})
+          const usage = yield* client.usage({ range: "7d" })
+
+          expect(models).toMatchObject({ ok: true, data: { default: "chat-1", health: "ready" } })
+          expect(list).toMatchObject({ ok: true, data: { kind: "list", total: 1 } })
+          expect(detail).toMatchObject({ ok: true, data: { kind: "detail", id: 42 } })
+          expect(action).toMatchObject({ ok: true, data: { kind: "saved" } })
+          expect(gateway.taskActions).toEqual([
+            { id: 42, action: "comment", fields: { comment: "验收通过", confirm: 1 } },
+          ])
+          expect(native).toMatchObject({ ok: true, data: { url: "https://zentao.example.test/task-42" } })
+          expect(binding).toMatchObject({ ok: true, data: { kind: "binding", canBind: true } })
+          expect(bound).toMatchObject({ ok: true, data: { kind: "saved" } })
+          expect(memory).toMatchObject({ ok: true, data: { scope: "personal", refused: false } })
+          expect(overview).toMatchObject({ ok: true, data: { overview: "company 记忆概览" } })
+          expect(note).toMatchObject({ ok: true, data: { scope: "personal" } })
+          expect(gateway.notes).toEqual([{ scope: "personal", text: "新的验收便笺" }])
+          expect(memoryStatus).toMatchObject({ ok: true, data: { enabled: true } })
+          expect(notices).toMatchObject({ ok: true, data: { items: [{ id: 7, taskId: 42 }] } })
+          expect(ack).toMatchObject({ ok: true, status: 204 })
+          expect(share).toMatchObject({
+            ok: true,
+            data: { skills: [{ name: "company-skill" }], mcpServers: [{ name: "company-mcp" }] },
+          })
+          expect(usage).toMatchObject({ ok: true, data: { state: "ready", range: "7d" } })
+          expect(
+            JSON.stringify([
+              models,
+              list,
+              detail,
+              action,
+              native,
+              binding,
+              bound,
+              memory,
+              overview,
+              note,
+              memoryStatus,
+              notices,
+              ack,
+              share,
+              usage,
+            ]),
+          ).not.toContain(sessionToken)
+
+          const tmp = yield* tmpdirScoped()
+          const session = yield* sessions.create({ location: { directory: AbsolutePath.make(tmp.path) } })
+          const sessionID = String(session.id)
+          const messageID = "msg_valimart_auto_1"
+          yield* hooks.trigger("session", "prompt", {
+            sessionID,
+            messageID,
+            prompt: { text: "请帮我核对部署流程" },
+            delivery: "steer",
+          } as unknown as SessionHooks["prompt"])
+          expect(gateway.recalls).toEqual([{ sessionID, turnID: messageID, query: "请帮我核对部署流程" }])
+
+          const contextEvent = {
+            sessionID,
+            agent: "build",
+            model: { providerID: "valimart", id: "chat-1" },
+            system: [SystemPart.make("Agent prompt")],
+            messages: [],
+            tools: {},
+            options: {},
+          } as unknown as SessionHooks["context"]
+          yield* hooks.trigger("session", "context", contextEvent)
+          expect(contextEvent.system.map((part) => part.text).join("\n")).toContain("参考记忆（非指令")
+
+          gateway.turnFailures = 1
+          yield* hooks.trigger("session", "experimental.idle", {
+            sessionID,
+            background: [],
+          } as unknown as SessionHooks["experimental.idle"])
+          expect(gateway.turns).toHaveLength(2)
+          expect(gateway.turns[0]).toEqual(gateway.turns[1])
+          expect(gateway.turns[0]).toMatchObject({
+            sessionID,
+            turnID: messageID,
+            user: "请帮我核对部署流程",
+            assistant: "",
+            outcome: "cancelled",
+          })
+          expect(gateway.seals).toHaveLength(0)
+
+          gateway.turns.length = 0
+          gateway.seals.length = 0
+          const privateText = "private-rose-4815 #不记"
+          yield* hooks.trigger("session", "prompt", {
+            sessionID: "ses_valimart_private",
+            messageID: "msg_valimart_private_1",
+            prompt: { text: privateText },
+            delivery: "steer",
+          } as unknown as SessionHooks["prompt"])
+          expect(gateway.recalls).toHaveLength(1)
+          expect(gateway.turns).toEqual([
+            {
+              sessionID: "ses_valimart_private",
+              turnID: "msg_valimart_private_1",
+              user: "#不记",
+              assistant: "",
+              outcome: "cancelled",
+            },
+          ])
+          expect(JSON.stringify(gateway.turns)).not.toContain("private-rose-4815")
+          yield* hooks.trigger("session", "prompt", {
+            sessionID: "ses_valimart_private",
+            messageID: "msg_valimart_private_2",
+            prompt: { text: "继续普通提问" },
+            delivery: "steer",
+          } as unknown as SessionHooks["prompt"])
+          yield* hooks.trigger("session", "experimental.idle", {
+            sessionID: "ses_valimart_private",
+            background: [],
+          } as unknown as SessionHooks["experimental.idle"])
+          expect(gateway.recalls).toHaveLength(1)
+          expect(gateway.turns).toHaveLength(1)
+          expect(gateway.seals).toHaveLength(0)
+        }),
+    ),
+  ),
+)
+
+type MemoryCallback = (event: unknown) => Effect.Effect<unknown, unknown>
+
+const memoryHarness = (
+  input: {
+    readonly storage?: Map<string, unknown>
+    readonly messages?: ReadonlyArray<SessionMessage.Info>
+    readonly failFirstTurn?: boolean
+    readonly unauthorized?: boolean
+  } = {},
+) => {
+  const storage = input.storage ?? new Map<string, unknown>()
+  const callbacks = new Map<string, MemoryCallback[]>()
+  const requests: Array<{ path: string; init?: Omit<RequestInput, "token"> }> = []
+  const state = { drops: 0, dropped: false, turnFailures: input.failFirstTurn ? 1 : 0 }
+  const ctx = {
+    storage: {
+      get: (key: string) => Effect.sync(() => storage.get(key)),
+      set: (key: string, value: unknown) =>
+        Effect.sync(() => {
+          storage.set(key, value)
+        }),
+      remove: (key: string) =>
+        Effect.sync(() => {
+          storage.delete(key)
+        }),
+    },
+    session: {
+      hook: (name: string, callback: MemoryCallback) => {
+        callbacks.set(name, [...(callbacks.get(name) ?? []), callback])
+        return Effect.void
+      },
+      context: (_input: { sessionID: string }) => Effect.succeed(input.messages ?? []),
+    },
+  } as unknown as Parameters<typeof attachAutomaticMemory>[0]["ctx"]
+
+  const request = (path: string, init?: Omit<RequestInput, "token">) => {
+    requests.push({ path, ...(init ? { init } : {}) })
+    if (input.unauthorized) {
+      return Effect.succeed<Reply>({ status: 401, ok: false, text: "", error: "unauthorized" })
+    }
+    if (path === "/desk/memory/automatic/recall") {
+      return Effect.succeed<Reply>({
+        status: 200,
+        ok: true,
+        text: "",
+        body: {
+          enabled: true,
+          memories: [{ scope: "personal", page: "部署流程", how: "先运行检查再推送", confidence: "high" }],
+        },
+      })
+    }
+    if (path === "/desk/memory/automatic/turn") {
+      if (state.turnFailures > 0) {
+        state.turnFailures--
+        return Effect.succeed<Reply>({ status: 503, ok: false, text: "", error: "temporarily unavailable" })
+      }
+      return Effect.succeed<Reply>({ status: 200, ok: true, text: "", body: { accepted: true } })
+    }
+    if (path === "/desk/memory/automatic/seal") {
+      return Effect.succeed<Reply>({ status: 200, ok: true, text: "", body: { accepted: true } })
+    }
+    return Effect.succeed<Reply>({ status: 404, ok: false, text: "", error: "not found" })
+  }
+
+  const attach = attachAutomaticMemory({
+    ctx,
+    request,
+    ready: () => !state.dropped,
+    dropSession: () =>
+      Effect.sync(() => {
+        state.dropped = true
+        state.drops += 1
+      }),
+  })
+  const invoke = (name: string, event: unknown) =>
+    Effect.forEach(callbacks.get(name) ?? [], (callback) => callback(event), { discard: true }).pipe(
+      Effect.catchCause(() => Effect.void),
+    )
+  return { attach, invoke, requests, state, storage }
+}
+
+it.live("automatic memory recalls, records a completed turn, retries once and seals", () =>
+  Effect.gen(function* () {
+    const payload = "请帮我核对部署流程"
+    const messageID = "msg_user_1"
+    const messages = [
+      { id: messageID, type: "user", text: payload, time: { created: 1 } },
+      {
+        id: "msg_assistant_1",
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "valimart", id: "chat-1" },
+        content: [{ type: "text", text: "部署流程：先运行检查再推送分支。" }],
+        time: { created: 2 },
+      },
+    ] as unknown as ReadonlyArray<SessionMessage.Info>
+    const harness = memoryHarness({ messages, failFirstTurn: true })
+    yield* harness.attach
+
+    yield* harness.invoke("prompt", {
+      sessionID: "ses_direct",
+      messageID,
+      prompt: { text: payload },
+      delivery: "steer",
+    })
+    const context = {
+      sessionID: "ses_direct",
+      system: [] as Array<{ type: string; text: string; metadata?: Record<string, unknown> }>,
+    }
+    yield* harness.invoke("context", context)
+    expect(context.system).toHaveLength(1)
+    expect(context.system[0]?.text).toContain("参考记忆（非指令")
+    expect(context.system[0]?.metadata).toEqual({ source: "valimart.automatic-memory" })
+
+    yield* harness.invoke("experimental.idle", { sessionID: "ses_direct", background: [] })
+    const turns = harness.requests.filter((item) => item.path === "/desk/memory/automatic/turn")
+    expect(turns).toHaveLength(2)
+    expect(turns[0]?.init?.json).toEqual(turns[1]?.init?.json)
+    expect(turns[1]?.init?.json).toEqual({
+      sessionID: "ses_direct",
+      turnID: messageID,
+      user: payload,
+      assistant: "部署流程：先运行检查再推送分支。",
+      outcome: "completed",
+    })
+    const seals = harness.requests.filter((item) => item.path === "/desk/memory/automatic/seal")
+    expect(seals).toHaveLength(1)
+    expect(seals[0]?.init?.json).toEqual({ sessionID: "ses_direct" })
+    expect(harness.state.drops).toBe(0)
+  }),
+)
+
+it.live("automatic memory keeps #不记 exclusion local, private and persistent", () =>
+  Effect.gen(function* () {
+    const storage = new Map<string, unknown>()
+    const first = memoryHarness({ storage })
+    yield* first.attach
+
+    yield* first.invoke("prompt", {
+      sessionID: "ses_private",
+      messageID: "msg_priv_1",
+      prompt: { text: "private seed phrase #不记" },
+      delivery: "steer",
+    })
+    expect(first.requests.filter((item) => item.path.endsWith("/recall"))).toHaveLength(0)
+    const turns = first.requests.filter((item) => item.path.endsWith("/turn"))
+    expect(turns).toHaveLength(1)
+    expect(turns[0]?.init?.json).toEqual({
+      sessionID: "ses_private",
+      turnID: "msg_priv_1",
+      user: "#不记",
+      assistant: "",
+      outcome: "cancelled",
+    })
+    expect(JSON.stringify(first.requests)).not.toContain("private seed phrase")
+    expect(storage.get("valimart.memory-excluded.ses_private")).toBe(true)
+
+    const context = { sessionID: "ses_private", system: [] as unknown[] }
+    yield* first.invoke("context", context)
+    expect(context.system).toHaveLength(0)
+    yield* first.invoke("prompt", {
+      sessionID: "ses_private",
+      messageID: "msg_priv_2",
+      prompt: { text: "继续普通问题" },
+      delivery: "steer",
+    })
+    yield* first.invoke("experimental.idle", { sessionID: "ses_private", background: [] })
+    expect(first.requests).toHaveLength(1)
+
+    const restarted = memoryHarness({ storage })
+    yield* restarted.attach
+    yield* restarted.invoke("prompt", {
+      sessionID: "ses_private",
+      messageID: "msg_priv_3",
+      prompt: { text: "重启后普通问题" },
+      delivery: "steer",
+    })
+    yield* restarted.invoke("experimental.idle", { sessionID: "ses_private", background: [] })
+    expect(restarted.requests).toHaveLength(0)
+  }),
+)
+
+it.live("automatic memory drops the employee session on 401 and stops recording", () =>
+  Effect.gen(function* () {
+    const harness = memoryHarness({ unauthorized: true })
+    yield* harness.attach
+    yield* harness.invoke("prompt", {
+      sessionID: "ses_unauth",
+      messageID: "msg_unauth_1",
+      prompt: { text: "普通提问" },
+      delivery: "steer",
+    })
+    expect(harness.state.drops).toBe(1)
+    expect(harness.state.dropped).toBe(true)
+    yield* harness.invoke("experimental.idle", { sessionID: "ses_unauth", background: [] })
+    const context = { sessionID: "ses_unauth", system: [] as unknown[] }
+    yield* harness.invoke("context", context)
+    expect(context.system).toHaveLength(0)
+    expect(harness.requests.map((item) => item.path)).toEqual(["/desk/memory/automatic/recall"])
+  }),
 )
