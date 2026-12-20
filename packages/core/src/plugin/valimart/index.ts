@@ -1,0 +1,759 @@
+export * as ValimartPlugin from "./index.js"
+
+import { ToolFailure } from "@opencode/ai/effect"
+import { define, type Context } from "@opencode/plugin/effect/plugin"
+import { AbsolutePath } from "@opencode/schema/schema"
+import { Integration } from "@opencode/schema/integration"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
+import { Skill } from "@opencode/schema/skill"
+import { Valimart } from "@opencode/schema/valimart"
+import { Effect, Option, Schema } from "effect"
+import { Credential } from "../../credential.js"
+import { Variant } from "../../variant.js"
+import {
+  LOCAL_GATEWAY,
+  decodeLoginResponse,
+  decodeModelCatalog,
+  decodeNoticeList,
+  decodeSessionInfo,
+  decodeShareConfig,
+  discoverMulticast,
+  normalizeOrigin,
+  probeGateway,
+  requestEffect,
+  replyResult,
+  type GatewayEmployee,
+  type ModelCatalog,
+  type Reply,
+  type RequestInput,
+  type ShareConfig,
+} from "./client.js"
+import { attachAutomaticMemory } from "./memory.js"
+
+const PROVIDER_ID = "valimart"
+const INTEGRATION_ID = Integration.ID.make("valimart.harness")
+const ORIGIN_KEY = "valimart.gateway-origin"
+const CHAT_PROTOCOLS = new Set(["chat-completions", "responses", "messages"])
+const PROVIDER_PACKAGE = "@opencode/ai/providers/openai-compatible"
+const RESPONSES_PACKAGE = "@opencode/ai/providers/openai-compatible/responses"
+const MESSAGES_PACKAGE = "@opencode/ai/providers/anthropic-compatible"
+
+type OriginSource = "environment" | "manual" | "local" | "discovery"
+type Notice = { readonly id: number; readonly taskId?: number; readonly title?: string }
+
+interface State {
+  phase: Valimart.Phase
+  origin?: string
+  originSource?: OriginSource
+  token?: string
+  employee?: GatewayEmployee
+  expiresAt?: number
+  gatewayHealth: "ready" | "degraded" | "unknown"
+  models: readonly ModelCatalog["data"][number][]
+  defaultModel?: string
+  notices: readonly Notice[]
+  shareConfig?: ShareConfig
+  lastError?: string
+}
+
+const Employee = Schema.Struct({
+  employeeId: Schema.String,
+  displayName: Schema.String,
+  roleId: Schema.String,
+  writableScopes: Schema.Array(Schema.String),
+})
+
+const decodeEmployee = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Employee)(value))
+
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+export const Plugin = define({
+  id: "valimart.harness",
+  effect: Effect.fn("ValimartPlugin")(function* (ctx: Context) {
+    const credentials = yield* Credential.Service
+    const state: State = {
+      phase: "discovering",
+      gatewayHealth: "unknown",
+      models: [],
+      notices: [],
+    }
+    const addedSkills = new Set<string>()
+    const addedMcp = new Set<string>()
+    let emitChanged: (() => Effect.Effect<void, unknown>) | undefined
+    let emitNotices: ((items: readonly Notice[]) => Effect.Effect<void, unknown>) | undefined
+
+    const snapshot = (): Valimart.Status => ({
+      phase: state.phase,
+      ...(state.origin ? { gatewayOrigin: state.origin } : {}),
+      ...(state.originSource ? { originSource: state.originSource } : {}),
+      ...(state.employee ? { employee: state.employee } : {}),
+      ...(state.expiresAt !== undefined ? { expiresAt: state.expiresAt } : {}),
+      gatewayHealth: state.gatewayHealth,
+      modelCount: state.models.length,
+      ...(state.defaultModel ? { defaultModel: state.defaultModel } : {}),
+      noticeCount: state.notices.length,
+      ...(state.lastError ? { lastError: state.lastError } : {}),
+    })
+
+    const publish = () =>
+      emitChanged
+        ? emitChanged().pipe(
+            Effect.catchCause((cause) => Effect.logWarning("failed to publish Valimart status", { cause })),
+          )
+        : Effect.void
+
+    const publishNotices = () =>
+      emitNotices
+        ? emitNotices(state.notices).pipe(
+            Effect.catchCause((cause) => Effect.logWarning("failed to publish Valimart notices", { cause })),
+          )
+        : Effect.void
+
+    const storedCredentials = () => credentials.list(INTEGRATION_ID)
+
+    const removeCredentials = Effect.fn("ValimartPlugin.removeCredentials")(function* () {
+      const entries = yield* storedCredentials()
+      for (const entry of entries) yield* credentials.remove(entry.id)
+    })
+
+    const request = (path: string, input: Omit<RequestInput, "token"> = {}) =>
+      state.origin
+        ? requestEffect(state.origin, path, { ...input, token: state.token }).pipe(
+            Effect.catch((error) =>
+              Effect.succeed<Reply>({ status: 0, ok: false, text: "", error: errorMessage(error) }),
+            ),
+          )
+        : Effect.succeed<Reply>({ status: 0, ok: false, text: "", error: "尚未连接公司网关。" })
+
+    const reloadProjections = Effect.fn("ValimartPlugin.reloadProjections")(function* () {
+      yield* ctx.provider.reload()
+      yield* ctx.model.reload()
+      yield* ctx.skill.reload()
+      yield* ctx.mcp.reload()
+      yield* ctx.tool.reload()
+    })
+
+    const dropSession = Effect.fn("ValimartPlugin.dropSession")(function* () {
+      yield* removeCredentials()
+      state.token = undefined
+      state.employee = undefined
+      state.expiresAt = undefined
+      state.models = []
+      state.defaultModel = undefined
+      state.notices = []
+      state.shareConfig = undefined
+      state.gatewayHealth = "unknown"
+      state.phase = state.origin ? "signed-out" : "needs-origin"
+      yield* reloadProjections()
+      yield* publish()
+    })
+
+    const refreshCatalog = Effect.fn("ValimartPlugin.refreshCatalog")(function* () {
+      if (!state.token || !state.origin) return
+      const reply = yield* request("/desk/model-api/v1/models?view=chat")
+      if (reply.status === 401) {
+        yield* dropSession()
+        return
+      }
+      if (!reply.ok) {
+        state.gatewayHealth = "degraded"
+        state.lastError = replyResult(reply).message
+        yield* publish()
+        return
+      }
+      const catalog = decodeModelCatalog(reply.body)
+      if (!catalog) {
+        state.gatewayHealth = "degraded"
+        state.lastError = "网关返回了无法识别的模型目录。"
+        yield* publish()
+        return
+      }
+      state.models = catalog.data.filter((model) => CHAT_PROTOCOLS.has(model.protocol))
+      state.defaultModel =
+        catalog.default && state.models.some((model) => model.id === catalog.default) ? catalog.default : undefined
+      state.gatewayHealth = catalog.status
+      state.lastError = undefined
+      yield* ctx.provider.reload()
+      yield* ctx.model.reload()
+      yield* publish()
+    })
+
+    const refreshShare = Effect.fn("ValimartPlugin.refreshShare")(function* () {
+      if (!state.token || !state.origin) return
+      const reply = yield* request("/desk/share-config")
+      if (reply.status === 401) return yield* dropSession()
+      if (!reply.ok) return
+      const config = decodeShareConfig(reply.body)
+      if (!config) return
+      state.shareConfig = config
+      yield* ctx.skill.reload()
+      yield* ctx.mcp.reload()
+    })
+
+    const refreshNotices = Effect.fn("ValimartPlugin.refreshNotices")(function* () {
+      if (!state.token || !state.origin) return
+      const reply = yield* request("/desk/notices")
+      if (reply.status === 401) return yield* dropSession()
+      if (!reply.ok) return
+      const decoded = decodeNoticeList(reply.body)
+      if (!decoded) return
+      const previous = state.notices.map((item) => item.id).join(",")
+      state.notices = decoded.items
+      if (previous !== state.notices.map((item) => item.id).join(",")) {
+        yield* publishNotices()
+        yield* publish()
+      }
+    })
+
+    const refreshSession = Effect.fn("ValimartPlugin.refreshSession")(function* () {
+      if (!state.token || !state.origin) return
+      const reply = yield* request("/desk/api/session")
+      if (reply.status === 401) return yield* dropSession()
+      if (!reply.ok) {
+        state.gatewayHealth = "degraded"
+        state.lastError = replyResult(reply).message
+        yield* publish()
+        return
+      }
+      const session = decodeSessionInfo(reply.body)
+      if (!session) return
+      state.employee = session.employee
+      state.expiresAt = session.expiresAt ?? undefined
+      state.phase = "ready"
+      state.lastError = undefined
+      yield* publish()
+    })
+
+    const probe = (origin: string) =>
+      probeGateway(origin).pipe(Effect.map((reachable) => ({ origin, reachable })))
+
+    const resolveOrigin = Effect.fn("ValimartPlugin.resolveOrigin")(function* () {
+      const configured = normalizeOrigin(process.env.VALIMART_GATEWAY_ORIGIN ?? process.env.HUILIMA_GATEWAY_ORIGIN ?? "")
+      if (configured) {
+        const result = yield* probe(configured)
+        state.origin = result.origin
+        state.originSource = "environment"
+        state.gatewayHealth = result.reachable ? "unknown" : "degraded"
+        if (!result.reachable) state.lastError = "管理员配置的公司网关当前无法连接。"
+        return
+      }
+      const stored = yield* ctx.storage.get(ORIGIN_KEY)
+      const manual = typeof stored === "string" ? normalizeOrigin(stored) : undefined
+      if (manual) {
+        const result = yield* probe(manual)
+        state.origin = result.origin
+        state.originSource = "manual"
+        state.gatewayHealth = result.reachable ? "unknown" : "degraded"
+        if (!result.reachable) state.lastError = "已保存的公司网关当前无法连接。"
+        return
+      }
+      const local = yield* probe(LOCAL_GATEWAY)
+      if (local.reachable) {
+        state.origin = LOCAL_GATEWAY
+        state.originSource = "local"
+        state.gatewayHealth = "unknown"
+        return
+      }
+      const publicKeyFile =
+        process.env.VALIMART_GATEWAY_DISCOVERY_PUBLIC_KEY_FILE ??
+        process.env.HUILIMA_GATEWAY_DISCOVERY_PUBLIC_KEY_FILE
+      if (publicKeyFile) {
+        const discovered = yield* Effect.tryPromise({
+          try: () => discoverMulticast(publicKeyFile),
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        }).pipe(Effect.catch(() => Effect.succeed(undefined)))
+        if (discovered) {
+          state.origin = discovered
+          state.originSource = "discovery"
+          state.gatewayHealth = "unknown"
+          return
+        }
+      }
+      state.origin = undefined
+      state.originSource = undefined
+      state.phase = "needs-origin"
+      state.lastError = "未找到公司网关。请填写网关地址，或确认本机网关已启动。"
+    })
+
+    const boot = Effect.fn("ValimartPlugin.boot")(function* () {
+      state.phase = "discovering"
+      yield* publish()
+      yield* resolveOrigin()
+      if (!state.origin) {
+        yield* publish()
+        return
+      }
+      const entries = yield* storedCredentials()
+      const stored = entries.at(-1)
+      if (stored?.value.type === "key") {
+        const metadata = stored.value.metadata
+        const origin = typeof metadata?.origin === "string" ? normalizeOrigin(metadata.origin) : undefined
+        if (origin === state.origin) {
+          state.token = stored.value.key
+          state.expiresAt = typeof metadata?.expiresAt === "number" ? metadata.expiresAt : undefined
+          const employee = decodeEmployee(metadata?.employee)
+          if (employee) state.employee = employee
+        }
+      }
+      if (!state.token) {
+        state.phase = "signed-out"
+        yield* publish()
+        return
+      }
+      state.phase = "ready"
+      yield* refreshSession()
+      if (state.phase === "ready") {
+        yield* refreshCatalog()
+        yield* refreshShare()
+        yield* refreshNotices()
+      }
+      yield* publish()
+    })
+
+    const login = Effect.fn("ValimartPlugin.login")(function* (account: string, password: string) {
+      if (!state.origin) {
+        state.lastError = "请先连接公司网关。"
+        yield* publish()
+        return snapshot()
+      }
+      const previous = state.token
+      const reply = yield* requestEffect(state.origin, "/desk/api/session", {
+        method: "POST",
+        json: { account, password: password },
+      }).pipe(Effect.catch((error) => Effect.succeed<Reply>({ status: 0, ok: false, text: "", error: errorMessage(error) })))
+      if (!reply.ok) {
+        state.phase = "signed-out"
+        state.lastError = replyResult(reply).message
+        yield* publish()
+        return snapshot()
+      }
+      const session = decodeLoginResponse(reply.body)
+      if (!session) {
+        state.phase = "signed-out"
+        state.lastError = "网关返回了无法识别的登录结果。"
+        yield* publish()
+        return snapshot()
+      }
+      if (previous) {
+        yield* requestEffect(state.origin, "/desk/api/session", { method: "DELETE", token: previous }).pipe(
+          Effect.catch(() => Effect.void),
+        )
+      }
+      yield* removeCredentials()
+      yield* credentials.create({
+        integrationID: INTEGRATION_ID,
+        label: `${session.employee.displayName} · ${state.origin}`,
+        value: Credential.Key.make({
+          type: "key",
+          key: session.token,
+          metadata: {
+            origin: state.origin,
+            expiresAt: session.expiresAt,
+            employee: session.employee,
+          },
+        }),
+      })
+      state.token = session.token
+      state.employee = session.employee
+      state.expiresAt = session.expiresAt ?? undefined
+      state.phase = "ready"
+      state.gatewayHealth = "unknown"
+      state.lastError = undefined
+      yield* reloadProjections()
+      yield* publish()
+      yield* refreshCatalog()
+      yield* refreshShare()
+      yield* refreshNotices()
+      return snapshot()
+    })
+
+    const logout = Effect.fn("ValimartPlugin.logout")(function* () {
+      if (state.origin && state.token) {
+        yield* requestEffect(state.origin, "/desk/api/session", { method: "DELETE", token: state.token }).pipe(
+          Effect.catch(() => Effect.void),
+        )
+      }
+      yield* dropSession()
+      return snapshot()
+    })
+
+    const configure = Effect.fn("ValimartPlugin.configure")(function* (input: string) {
+      const origin = normalizeOrigin(input)
+      if (!origin) {
+        state.lastError = "网关地址只允许 http/https 主机和端口，不能包含账号、路径或查询参数。"
+        yield* publish()
+        return snapshot()
+      }
+      const reachable = yield* probeGateway(origin)
+      if (!reachable) {
+        state.lastError = "无法验证该地址上的公司网关。"
+        yield* publish()
+        return snapshot()
+      }
+      yield* ctx.storage.set(ORIGIN_KEY, origin)
+      if (state.origin !== origin) {
+        if (state.token) yield* dropSession()
+        state.origin = origin
+        state.originSource = "manual"
+        state.phase = "signed-out"
+        state.gatewayHealth = "unknown"
+      }
+      state.lastError = undefined
+      yield* publish()
+      return snapshot()
+    })
+
+    const discover = Effect.fn("ValimartPlugin.discover")(function* () {
+      state.phase = "discovering"
+      state.lastError = undefined
+      yield* publish()
+      const previous = state.origin
+      yield* resolveOrigin()
+      if (previous !== state.origin && state.token) yield* dropSession()
+      if (state.origin && state.token) yield* refreshSession()
+      else if (state.origin) state.phase = "signed-out"
+      yield* publish()
+      return snapshot()
+    })
+
+    const withSession = (run: Effect.Effect<Valimart.GatewayResult, never>) =>
+      state.token && state.origin
+        ? run.pipe(
+            Effect.catch((error) =>
+              Effect.succeed({ ok: false, status: 0, message: errorMessage(error) }),
+            ),
+          )
+        : Effect.succeed({ ok: false, status: 401, message: "请先登录公司网关。" })
+
+    const callMemory = (scope: string, query: string) =>
+      withSession(Effect.gen(function* () {
+        const params = new URLSearchParams({ scope })
+        if (query.trim()) params.set("query", query.trim())
+        const reply = yield* request(`/desk/memory?${params}`)
+        return replyResult(reply)
+      }))
+
+    const remember = (scope: string, text: string) =>
+      withSession(Effect.gen(function* () {
+        const form = new URLSearchParams({ scope, text })
+        const reply = yield* request("/desk/memory/note", { method: "POST", form })
+        if (reply.status === 401) yield* dropSession()
+        return replyResult(reply)
+      }))
+
+    const automaticMemory = (operation: "status" | "recall" | "turn" | "seal", payload?: Record<string, unknown>) =>
+      withSession(Effect.gen(function* () {
+        const reply = yield* request(`/desk/memory/automatic/${operation}`, {
+          method: operation === "status" ? "GET" : "POST",
+          ...(payload ? { json: payload } : {}),
+          headers: state.origin ? { origin: state.origin } : undefined,
+        })
+        if (reply.status === 401) yield* dropSession()
+        return replyResult(reply)
+      }))
+
+    const taskCall = (path: string, init?: { method?: "GET" | "POST"; json?: Record<string, string | number>; form?: URLSearchParams }) =>
+      withSession(Effect.gen(function* () {
+        const reply = yield* request(path, {
+          ...init,
+          headers: { accept: "application/json" },
+        })
+        if (reply.status === 401) yield* dropSession()
+        return replyResult(reply)
+      }))
+
+    const share = () =>
+      withSession(Effect.gen(function* () {
+        yield* refreshShare()
+        const reply = yield* request("/desk/share-config")
+        return replyResult(reply)
+      }))
+
+    const usage = (range: string) =>
+      withSession(Effect.gen(function* () {
+        const reply = yield* request(`/desk/api/usage?range=${encodeURIComponent(range)}`)
+        if (reply.status === 401) yield* dropSession()
+        return replyResult(reply)
+      }))
+
+    const noticeAck = (id: number) =>
+      withSession(Effect.gen(function* () {
+        const reply = yield* request("/desk/notices/ack", {
+          method: "POST",
+          form: new URLSearchParams({ id: String(id) }),
+        })
+        if (reply.status === 401) yield* dropSession()
+        if (reply.ok) yield* refreshNotices()
+        return replyResult(reply)
+      }))
+
+    yield* attachAutomaticMemory({
+      ctx,
+      request,
+      ready: () => Boolean(state.token && state.origin),
+      dropSession,
+    })
+
+    const rpc = yield* ctx.rpc
+      .register(Valimart.Definition, {
+        status: () => Effect.sync(snapshot),
+        configure: (input) => configure(input.origin),
+        discover: () => discover(),
+        login: (input) => login(input.account, input.password),
+        logout: () => logout(),
+        models: () =>
+          Effect.gen(function* () {
+            yield* refreshCatalog()
+            return {
+              ok: Boolean(state.token),
+              status: state.token ? 200 : 401,
+              ...(state.lastError ? { message: state.lastError } : {}),
+              data: {
+                models: state.models,
+                default: state.defaultModel ?? null,
+                health: state.gatewayHealth,
+              },
+            }
+          }),
+        memory: (input) => callMemory(input.scope, input.query ?? ""),
+        memoryNote: (input) => remember(input.scope, input.text),
+        memoryStatus: () => automaticMemory("status"),
+        memoryRecall: (input) => automaticMemory("recall", input.payload),
+        memoryTurn: (input) => automaticMemory("turn", input.payload),
+        memorySeal: (input) => automaticMemory("seal", input.payload),
+        tasks: (input) => taskCall(`/desk/tasks?page=${input.page ?? 1}`),
+        task: (input) => taskCall(`/desk/tasks/${input.id}`),
+        taskAction: (input) => taskCall(`/desk/tasks/${input.id}/${input.action}`, { method: "POST", json: input.fields }),
+        taskNative: (input) => taskCall(input.id ? `/desk/tasks/${input.id}/native` : "/desk/tasks/native"),
+        taskBinding: () => taskCall("/desk/tasks/binding"),
+        taskBind: (input) =>
+          taskCall("/desk/tasks/binding", {
+            method: "POST",
+            json: { account: input.account, password: input.password },
+          }),
+        notices: () =>
+          Effect.gen(function* () {
+            yield* refreshNotices()
+            return {
+              ok: Boolean(state.token),
+              status: state.token ? 200 : 401,
+              data: { items: state.notices },
+            }
+          }),
+        noticeAck: (input) => noticeAck(input.id),
+        shareConfig: () => share(),
+        usage: (input) => usage(input.range ?? "30d"),
+      })
+      .pipe(Effect.orDie)
+
+    emitChanged = () => rpc.events.emit("changed", snapshot())
+    emitNotices = (items) => rpc.events.emit("notices", { items })
+
+    yield* ctx.provider.transform((providers) => {
+      if (!state.token || !state.origin || state.models.length === 0) return
+      const providerID = Provider.ID.make(PROVIDER_ID)
+      const models: Model.Info[] = state.models.map((entry) => {
+        const packageName =
+          entry.protocol === "responses"
+            ? RESPONSES_PACKAGE
+            : entry.protocol === "messages"
+              ? MESSAGES_PACKAGE
+              : PROVIDER_PACKAGE
+        const base: Model.Info = {
+          id: Model.ID.make(entry.id),
+          modelID: Model.ID.make(entry.id),
+          providerID,
+          name: entry.name || entry.id,
+          package: packageName,
+          capabilities: {
+            tools: true,
+            input: ["text", ...(entry.supportsImage ? ["image"] : [])],
+            output: ["text"],
+          },
+          variants: [],
+          time: { released: 0 },
+          cost: [],
+          status: "active",
+          enabled: true,
+          limit: {
+            context: entry.contextWindow ?? 200_000,
+            output: entry.maxOutputTokens ?? 32_000,
+          },
+        }
+        const levels = (entry.reasoningLevels ?? []).filter((level) => level && level !== "default")
+        const variants = levels.length ? Variant.resolve(base, [{ type: "effort", values: levels }]) : []
+        const defaultVariant =
+          entry.defaultReasoningLevel && variants.some((variant) => variant.id === entry.defaultReasoningLevel)
+            ? Model.VariantID.make(entry.defaultReasoningLevel)
+            : undefined
+        return {
+          ...base,
+          variants,
+          ...(defaultVariant ? { experimental: { defaultVariant } } : {}),
+        }
+      })
+      providers.add({
+        info: {
+          id: providerID,
+          name: "Valimart Harness",
+          activation: "enabled",
+          package: PROVIDER_PACKAGE,
+          headers: { "x-valimart-session": state.token },
+          settings: {
+            baseURL: `${state.origin}/desk/model-api/v1`,
+            provider: PROVIDER_ID,
+            apiKey: state.token,
+            headers: { "x-valimart-session": state.token },
+          },
+        },
+        models,
+      })
+    })
+
+    yield* ctx.model.transform((models) => {
+      if (state.defaultModel && state.models.some((model) => model.id === state.defaultModel))
+        models.default.set(PROVIDER_ID, state.defaultModel)
+    })
+
+    yield* ctx.skill.transform((editor) => {
+      const desired = state.shareConfig?.skills ?? []
+      const desiredIDs = new Set(desired.map((item) => `valimart:${item.name}`))
+      for (const id of [...addedSkills]) {
+        if (desiredIDs.has(id)) continue
+        editor.remove(id)
+        addedSkills.delete(id)
+      }
+      for (const item of desired) {
+        const id = `valimart:${item.name}`
+        if (editor.get(id)) continue
+        const localCollision = editor
+          .list()
+          .some((skill) => skill.id !== id && skill.name.toLowerCase() === item.name.toLowerCase())
+        if (localCollision) continue
+        editor.add(
+          Skill.Info.make({
+            id: Skill.ID.make(id),
+            name: Skill.Name.make(item.name),
+            description: "公司共享技能（由 Valimart Harness 网关下发）",
+            path: AbsolutePath.make(`skill://valimart/${item.name}/SKILL.md`),
+            content: item.content,
+          }),
+        )
+        addedSkills.add(id)
+      }
+    })
+
+    yield* ctx.mcp.transform((editor) => {
+      const desired = state.shareConfig?.mcpServers ?? []
+      const desiredNames = new Set(desired.map((item) => item.name))
+      for (const name of [...addedMcp]) {
+        if (desiredNames.has(name)) continue
+        editor.remove(name)
+        addedMcp.delete(name)
+      }
+      for (const item of desired) {
+        const current = editor.get(item.name)
+        if (current && !addedMcp.has(item.name)) continue
+        editor.set(item.name, {
+          type: "remote",
+          url: item.url,
+          headers: item.headers,
+          protocol: item.type === "sse" ? "legacy" : "auto",
+        })
+        addedMcp.add(item.name)
+      }
+    })
+
+    // FastSH 是可选的本地 MCP 服务：只有显式配置可执行文件路径时才注册，
+    // 避免在未安装 FastSH 的机器上产生无意义的 MCP 启动失败。
+    const fastshPath = process.env.VALIMART_FASTSH_PATH?.trim()
+    if (fastshPath) {
+      yield* ctx.mcp.transform((editor) => {
+        if (editor.get("fastsh")) return
+        editor.set("fastsh", {
+          type: "local",
+          command: [fastshPath, "mcp"],
+          codemode: false,
+          timeout: { startup: 15000, catalog: 15000, execution: 600000 },
+        })
+      })
+    }
+
+    const toolResult = (result: Valimart.GatewayResult) =>
+      result.ok
+        ? Effect.succeed({
+            content: JSON.stringify(result.data ?? result),
+            metadata: { status: result.status },
+          })
+        : Effect.fail(new ToolFailure({ message: result.message ?? "公司网关请求失败。" }))
+
+    yield* ctx.tool.transform((editor) => {
+      if (!state.token) return
+      editor.add({
+        name: "valimart_memory_recall",
+        description: "检索 Valimart 公司工作记忆。scope 可为 personal、role 或 company。",
+        input: Schema.Struct({
+          scope: Schema.Literals(["personal", "role", "company"]),
+          query: Schema.String,
+        }),
+        execute: (input) => callMemory(input.scope, input.query).pipe(Effect.flatMap(toolResult)),
+      })
+      editor.add({
+        name: "valimart_memory_note",
+        description: "向 Valimart 公司工作记忆写入一条便笺，需当前员工拥有该范围写权限。",
+        input: Schema.Struct({
+          scope: Schema.Literals(["personal", "role", "company"]),
+          text: Schema.String,
+        }),
+        execute: (input) => remember(input.scope, input.text).pipe(Effect.flatMap(toolResult)),
+      })
+      editor.add({
+        name: "valimart_zentao_tasks",
+        description: "读取当前员工在禅道中的任务列表。",
+        input: Schema.Struct({ page: Schema.optional(Schema.Number) }),
+        execute: (input) =>
+          taskCall(`/desk/tasks?page=${input.page ?? 1}`).pipe(Effect.flatMap(toolResult)),
+      })
+      editor.add({
+        name: "valimart_zentao_task",
+        description: "读取一条禅道任务详情，包括可执行操作及动态字段。",
+        input: Schema.Struct({ id: Schema.Number }),
+        execute: (input) => taskCall(`/desk/tasks/${input.id}`).pipe(Effect.flatMap(toolResult)),
+      })
+      editor.add({
+        name: "valimart_zentao_task_action",
+        description: "对禅道任务执行动作。提交前必须使用 valimart_zentao_task 返回的表单字段，写入由网关确认且不会自动重试。",
+        input: Schema.Struct({
+          id: Schema.Number,
+          action: Schema.String,
+          fields: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number])),
+        }),
+        execute: (input) =>
+          taskCall(`/desk/tasks/${input.id}/${input.action}`, { method: "POST", json: input.fields }).pipe(
+            Effect.flatMap(toolResult),
+          ),
+      })
+    })
+
+    yield* Effect.forkScoped(
+      Effect.gen(function* () {
+        yield* boot()
+        yield* Effect.forever(
+          Effect.sleep("60 seconds").pipe(
+            Effect.andThen(
+              Effect.gen(function* () {
+                if (!state.token) return
+                yield* refreshSession()
+                if (state.phase !== "ready") return
+                yield* refreshCatalog()
+                yield* refreshShare()
+                yield* refreshNotices()
+              }).pipe(Effect.catchCause((cause) => Effect.logWarning("Valimart background refresh failed", { cause }))),
+            ),
+          ),
+        )
+      }),
+    )
+  }),
+})

@@ -1,4 +1,22 @@
 <p align="center">
+  <strong>Valimart Harness 5.0</strong><br />
+  基于 OpenCode 二次开发的公司 AI 开发工作台 · 原生 Rust/Rune Desktop + TUI
+</p>
+
+> 本仓库以 `anomalyco/opencode` 为上游基线，面向惠利玛内部交付 Valimart Harness 5.0：
+> 公司网关登录、公司模型目录、KRouter 记忆、禅道任务、通知、共享 Skill/MCP、用量统计，
+> 以及可选的 FastSH 本地 MCP 集成。4.0 邮件客户端已移除，不随 5.0 交付。
+>
+> - 迁移规格与能力矩阵：[`specs/valimart-harness/00-migration.md`](specs/valimart-harness/00-migration.md)
+> - 网关服务：[`company/gateway`](company/gateway)
+> - 服务端插件：[`packages/core/src/plugin/valimart`](packages/core/src/plugin/valimart)
+> - TUI 插件：[`packages/tui/src/feature-plugins/valimart`](packages/tui/src/feature-plugins/valimart)
+> - Desktop 原生插件：[`packages/desktop/plugins/valimart`](packages/desktop/plugins/valimart)
+>
+> 产品名与配置目录：`valimart-harness`，配置文件 `valimart-harness.json(c)`，
+> 项目配置目录 `.valimart-harness`；兼容读取旧的 OpenCode 配置名。
+
+<p align="center">
   <a href="https://opencode.ai">
     <picture>
       <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">

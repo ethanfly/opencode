@@ -140,6 +140,7 @@ import { VcsGitPlugin } from "./vcs/git.js"
 import { VerbosityPlugin } from "./verbosity.js"
 import { WarmingPlugin } from "./warming.js"
 import { WellKnownPlugin } from "../wellknown/plugin.js"
+import { ValimartPlugin } from "./valimart/index.js"
 
 const nodes = [
   Agent.node,
@@ -241,6 +242,7 @@ const pre = [
   ModelsDevPlugin,
   ...ProviderPlugins,
   ...WebSearchPlugins,
+  ValimartPlugin.Plugin,
   PatchTool.Plugin,
   ...OptimizePlugin.Plugins,
   VerbosityPlugin.Plugin,

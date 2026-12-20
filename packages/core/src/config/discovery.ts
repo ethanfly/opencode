@@ -9,8 +9,17 @@ import { Project } from "../project.js"
 import { AbsolutePath } from "../schema.js"
 import type { Options } from "../config.js"
 import { ConfigHost } from "#config-host"
+import {
+  CONFIG_NAMES,
+  LEGACY_CONFIG_NAMES,
+  LEGACY_PROJECT_CONFIG_DIRECTORY,
+  PROJECT_CONFIG_DIRECTORY,
+} from "@opencode/util/product"
 
-export const names = ["opencode.json", "opencode.jsonc"]
+// 配置条目按“低优先级 → 高优先级”加载。旧版 OpenCode 文件继续兼容读取，
+// 但同目录的 Valimart Harness 配置必须最后加载并覆盖旧配置。
+export const names = [...LEGACY_CONFIG_NAMES, ...CONFIG_NAMES]
+const projectDirectories = [PROJECT_CONFIG_DIRECTORY, LEGACY_PROJECT_CONFIG_DIRECTORY]
 
 /** Eligible sources in priority order, including paths that may appear later. */
 export interface Sources {
@@ -105,7 +114,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
       : globalRoots.slice(0, configDirectories.length).includes(current)
         ? [location.directory]
         : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
-  const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
+  const candidates = [".claude", ".agents", ...projectDirectories, ...names.toReversed()]
   const discovered = yield* Effect.forEach(
     directories,
     (directory) =>
@@ -165,9 +174,11 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     registry: platformManaged && process.platform === "win32",
     global: globalEnabled ? globalDirectory : undefined,
     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
-    direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),
+    direct: visible
+      .filter((item) => ![".agents", ".claude", ...projectDirectories].includes(path.basename(item)))
+      .toReversed(),
     project: yield* Effect.forEach(
-      visibleEntries.filter((entry) => path.basename(entry.item) === ".opencode").toReversed(),
+      visibleEntries.filter((entry) => projectDirectories.includes(path.basename(entry.item))).toReversed(),
       (entry) =>
         entry.missing
           ? Effect.succeed({ path: entry.item, present: false })

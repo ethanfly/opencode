@@ -1,8 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "opencode",
-  "description": "AI-powered development tool",
-  "version": "2.6.6",
+  "name": "valimart-harness",
+  "description": "Valimart Harness 5.0 — company AI development workbench built on OpenCode",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.4",
@@ -127,7 +127,10 @@
   "dependencies": {
     "@opencode/plugin": "workspace:*",
     "@opencode/script": "workspace:*",
-    "typescript": "catalog:"
+    "mysql2": "3.26.0",
+    "typescript": "catalog:",
+    "ws": "8.20.0",
+    "yaml": "2.9.0"
   },
   "repository": {
     "type": "git",
