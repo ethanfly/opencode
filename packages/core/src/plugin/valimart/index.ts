@@ -20,7 +20,9 @@ import {
   decodeSessionInfo,
   decodeShareConfig,
   discoverMulticast,
+  legacyCookieName,
   normalizeOrigin,
+  parseLegacySessionCookie,
   probeGateway,
   requestEffect,
   replyResult,
@@ -44,12 +46,15 @@ const VALIMART_SEARCH_ID = WebSearch.ID.make("valimart")
 
 type OriginSource = "environment" | "manual" | "local" | "discovery"
 type Notice = { readonly id: number; readonly taskId?: number; readonly title?: string }
+type SessionMode = "token" | "cookie"
 
 interface State {
   phase: Valimart.Phase
   origin?: string
   originSource?: OriginSource
   token?: string
+  authMode?: SessionMode
+  cookieName?: string
   employee?: GatewayEmployee
   expiresAt?: number
   gatewayHealth: "ready" | "degraded" | "unknown"
@@ -70,6 +75,16 @@ const Employee = Schema.Struct({
 const decodeEmployee = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Employee)(value))
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+// 4.0 网关的绑定入口只返回 HTML 页面（列表、详情、操作已是 JSON）；按已知页面标记映射为 5.0 的 JSON 结果。
+function legacyTaskBinding(html: string) {
+  if (html.includes('action="/desk/tasks/binding"')) return { kind: "binding", canBind: true }
+  if (html.includes("禅道账号映射")) {
+    return { kind: "binding", canBind: false, message: "请联系管理员配置禅道账号映射。" }
+  }
+  if (html.includes("未启用")) return { kind: "disabled", connected: true }
+  return { kind: "disabled", connected: false }
+}
 
 export const Plugin = define({
   id: "valimart.harness",
@@ -120,14 +135,46 @@ export const Plugin = define({
       for (const entry of entries) yield* credentials.remove(entry.id)
     })
 
+    const sessionInput = (input: Omit<RequestInput, "token">): RequestInput => {
+      if (!state.token) return input
+      if (state.authMode === "cookie" && state.origin) {
+        const method = input.method ?? "GET"
+        return {
+          ...input,
+          // 4.0 网关的 Cookie 会话仍执行 Origin 校验，原生客户端需显式带上网关源。
+          headers: {
+            ...(method === "GET" ? {} : { origin: state.origin }),
+            ...input.headers,
+          },
+          cookie: { name: state.cookieName ?? legacyCookieName(state.origin), value: state.token },
+        }
+      }
+      return { ...input, token: state.token }
+    }
+
     const request = (path: string, input: Omit<RequestInput, "token"> = {}) =>
       state.origin
-        ? requestEffect(state.origin, path, { ...input, token: state.token }).pipe(
+        ? requestEffect(state.origin, path, sessionInput(input)).pipe(
             Effect.catch((error) =>
               Effect.succeed<Reply>({ status: 0, ok: false, text: "", error: errorMessage(error) }),
             ),
           )
         : Effect.succeed<Reply>({ status: 0, ok: false, text: "", error: "尚未连接公司网关。" })
+
+    const endSession = (
+      origin: string,
+      token: string,
+      mode: SessionMode | undefined,
+      cookieName: string | undefined,
+    ) =>
+      mode === "cookie"
+        ? requestEffect(origin, "/desk/logout", {
+            method: "POST",
+            cookie: { name: cookieName ?? legacyCookieName(origin), value: token },
+            headers: { origin },
+            redirect: "manual",
+          }).pipe(Effect.catch(() => Effect.void))
+        : requestEffect(origin, "/desk/api/session", { method: "DELETE", token }).pipe(Effect.catch(() => Effect.void))
 
     const reloadProjections = Effect.fn("ValimartPlugin.reloadProjections")(function* () {
       yield* ctx.provider.reload()
@@ -141,6 +188,8 @@ export const Plugin = define({
     const dropSession = Effect.fn("ValimartPlugin.dropSession")(function* () {
       yield* removeCredentials()
       state.token = undefined
+      state.authMode = undefined
+      state.cookieName = undefined
       state.employee = undefined
       state.expiresAt = undefined
       state.models = []
@@ -217,6 +266,29 @@ export const Plugin = define({
 
     const refreshSession = Effect.fn("ValimartPlugin.refreshSession")(function* () {
       if (!state.token || !state.origin) return
+      if (state.authMode === "cookie") {
+        // 4.0 网关没有 /desk/api/session，使用同源 Cookie 读取员工身份；过期时 401 走统一清理。
+        const reply = yield* request("/desk/me")
+        if (reply.status === 401) return yield* dropSession()
+        if (!reply.ok) {
+          state.gatewayHealth = "degraded"
+          state.lastError = replyResult(reply).message
+          yield* publish()
+          return
+        }
+        const employee = decodeEmployee(reply.body)
+        if (!employee) {
+          state.gatewayHealth = "degraded"
+          state.lastError = "网关返回了无法识别的员工信息。"
+          yield* publish()
+          return
+        }
+        state.employee = employee
+        state.phase = "ready"
+        state.lastError = undefined
+        yield* publish()
+        return
+      }
       const reply = yield* request("/desk/api/session")
       if (reply.status === 401) return yield* dropSession()
       if (!reply.ok) {
@@ -234,11 +306,12 @@ export const Plugin = define({
       yield* publish()
     })
 
-    const probe = (origin: string) =>
-      probeGateway(origin).pipe(Effect.map((reachable) => ({ origin, reachable })))
+    const probe = (origin: string) => probeGateway(origin).pipe(Effect.map((reachable) => ({ origin, reachable })))
 
     const resolveOrigin = Effect.fn("ValimartPlugin.resolveOrigin")(function* () {
-      const configured = normalizeOrigin(process.env.VALIMART_GATEWAY_ORIGIN ?? process.env.HUILIMA_GATEWAY_ORIGIN ?? "")
+      const configured = normalizeOrigin(
+        process.env.VALIMART_GATEWAY_ORIGIN ?? process.env.HUILIMA_GATEWAY_ORIGIN ?? "",
+      )
       if (configured) {
         const result = yield* probe(configured)
         state.origin = result.origin
@@ -265,8 +338,7 @@ export const Plugin = define({
         return
       }
       const publicKeyFile =
-        process.env.VALIMART_GATEWAY_DISCOVERY_PUBLIC_KEY_FILE ??
-        process.env.HUILIMA_GATEWAY_DISCOVERY_PUBLIC_KEY_FILE
+        process.env.VALIMART_GATEWAY_DISCOVERY_PUBLIC_KEY_FILE ?? process.env.HUILIMA_GATEWAY_DISCOVERY_PUBLIC_KEY_FILE
       if (publicKeyFile) {
         const discovered = yield* Effect.tryPromise({
           try: () => discoverMulticast(publicKeyFile),
@@ -300,6 +372,8 @@ export const Plugin = define({
         const origin = typeof metadata?.origin === "string" ? normalizeOrigin(metadata.origin) : undefined
         if (origin === state.origin) {
           state.token = stored.value.key
+          state.authMode = metadata?.authMode === "cookie" ? "cookie" : "token"
+          state.cookieName = typeof metadata?.cookieName === "string" ? metadata.cookieName : undefined
           state.expiresAt = typeof metadata?.expiresAt === "number" ? metadata.expiresAt : undefined
           const employee = decodeEmployee(metadata?.employee)
           if (employee) state.employee = employee
@@ -320,52 +394,120 @@ export const Plugin = define({
       yield* publish()
     })
 
+    type LoginOutcome =
+      | {
+          readonly ok: true
+          readonly token: string
+          readonly expiresAt?: number
+          readonly employee: GatewayEmployee
+          readonly mode: SessionMode
+          readonly cookieName?: string
+        }
+      | { readonly ok: false; readonly message: string }
+
+    const loginWithToken = (origin: string, account: string, password: string) =>
+      requestEffect(origin, "/desk/api/session", {
+        method: "POST",
+        json: { account, password: password },
+        // 4.0 网关在路由前统一校验 POST Origin；带同源头才能拿到 404 并回退到表单登录。
+        headers: { origin },
+      }).pipe(
+        Effect.map((reply): LoginOutcome | "legacy" => {
+          // 5.0 网关提供 JSON 会话 API；4.0 网关缺少该路由时回退到表单登录。
+          if (reply.status === 404 || reply.status === 405) return "legacy"
+          if (!reply.ok) return { ok: false, message: replyResult(reply).message ?? `网关返回 ${reply.status}。` }
+          const session = decodeLoginResponse(reply.body)
+          if (!session) return { ok: false, message: "网关返回了无法识别的登录结果。" }
+          return {
+            ok: true,
+            token: session.token,
+            ...(session.expiresAt !== null ? { expiresAt: session.expiresAt } : {}),
+            employee: session.employee,
+            mode: "token",
+          }
+        }),
+        Effect.catch((error) => Effect.succeed<LoginOutcome | "legacy">({ ok: false, message: errorMessage(error) })),
+      )
+
+    const loginWithCookie = (origin: string, account: string, password: string) =>
+      Effect.gen(function* () {
+        const reply = yield* requestEffect(origin, "/desk/login", {
+          method: "POST",
+          form: new URLSearchParams({ account, password }),
+          headers: { origin, accept: "text/html" },
+          redirect: "manual",
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed<Reply>({ status: 0, ok: false, text: "", error: errorMessage(error) }),
+          ),
+        )
+        if (reply.status === 401) return { ok: false as const, message: "账号或密码不正确。" }
+        if (reply.status === 429) return { ok: false as const, message: "请稍后再试" }
+        if (reply.status === 0) return { ok: false as const, message: reply.error ?? "无法连接公司网关。" }
+        if (reply.status !== 303 && reply.status !== 302 && reply.status !== 301) {
+          return { ok: false as const, message: replyResult(reply).message ?? `网关返回 ${reply.status}。` }
+        }
+        const cookie = parseLegacySessionCookie(origin, reply.setCookie)
+        if (!cookie) return { ok: false as const, message: "网关未返回有效的员工会话。" }
+        const me = yield* requestEffect(origin, "/desk/me", {
+          cookie: { name: cookie.name, value: cookie.value },
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed<Reply>({ status: 0, ok: false, text: "", error: errorMessage(error) }),
+          ),
+        )
+        if (!me.ok) return { ok: false as const, message: replyResult(me).message ?? "无法读取员工身份。" }
+        const employee = decodeEmployee(me.body)
+        if (!employee) return { ok: false as const, message: "网关返回了无法识别的员工身份。" }
+        return {
+          ok: true as const,
+          token: cookie.value,
+          ...(cookie.expiresAt !== undefined ? { expiresAt: cookie.expiresAt } : {}),
+          employee,
+          mode: "cookie" as const,
+          cookieName: cookie.name,
+        }
+      })
+
     const login = Effect.fn("ValimartPlugin.login")(function* (account: string, password: string) {
       if (!state.origin) {
         state.lastError = "请先连接公司网关。"
         yield* publish()
         return snapshot()
       }
+      const origin = state.origin
       const previous = state.token
-      const reply = yield* requestEffect(state.origin, "/desk/api/session", {
-        method: "POST",
-        json: { account, password: password },
-      }).pipe(Effect.catch((error) => Effect.succeed<Reply>({ status: 0, ok: false, text: "", error: errorMessage(error) })))
-      if (!reply.ok) {
+        ? { token: state.token, mode: state.authMode, cookieName: state.cookieName }
+        : undefined
+      const attempt = yield* loginWithToken(origin, account, password)
+      const outcome = attempt === "legacy" ? yield* loginWithCookie(origin, account, password) : attempt
+      if (!outcome.ok) {
         state.phase = "signed-out"
-        state.lastError = replyResult(reply).message
+        state.lastError = outcome.message
         yield* publish()
         return snapshot()
       }
-      const session = decodeLoginResponse(reply.body)
-      if (!session) {
-        state.phase = "signed-out"
-        state.lastError = "网关返回了无法识别的登录结果。"
-        yield* publish()
-        return snapshot()
-      }
-      if (previous) {
-        yield* requestEffect(state.origin, "/desk/api/session", { method: "DELETE", token: previous }).pipe(
-          Effect.catch(() => Effect.void),
-        )
-      }
+      if (previous) yield* endSession(origin, previous.token, previous.mode, previous.cookieName)
       yield* removeCredentials()
       yield* credentials.create({
         integrationID: INTEGRATION_ID,
-        label: `${session.employee.displayName} · ${state.origin}`,
+        label: `${outcome.employee.displayName} · ${origin}`,
         value: Credential.Key.make({
           type: "key",
-          key: session.token,
+          key: outcome.token,
           metadata: {
-            origin: state.origin,
-            expiresAt: session.expiresAt,
-            employee: session.employee,
+            origin,
+            expiresAt: outcome.expiresAt ?? null,
+            employee: outcome.employee,
+            ...(outcome.mode === "cookie" ? { authMode: "cookie", cookieName: outcome.cookieName } : {}),
           },
         }),
       })
-      state.token = session.token
-      state.employee = session.employee
-      state.expiresAt = session.expiresAt ?? undefined
+      state.token = outcome.token
+      state.authMode = outcome.mode
+      state.cookieName = outcome.cookieName
+      state.employee = outcome.employee
+      state.expiresAt = outcome.expiresAt
       state.phase = "ready"
       state.gatewayHealth = "unknown"
       state.lastError = undefined
@@ -378,11 +520,7 @@ export const Plugin = define({
     })
 
     const logout = Effect.fn("ValimartPlugin.logout")(function* () {
-      if (state.origin && state.token) {
-        yield* requestEffect(state.origin, "/desk/api/session", { method: "DELETE", token: state.token }).pipe(
-          Effect.catch(() => Effect.void),
-        )
-      }
+      if (state.origin && state.token) yield* endSession(state.origin, state.token, state.authMode, state.cookieName)
       yield* dropSession()
       return snapshot()
     })
@@ -428,74 +566,90 @@ export const Plugin = define({
 
     const withSession = (run: Effect.Effect<Valimart.GatewayResult, never>) =>
       state.token && state.origin
-        ? run.pipe(
-            Effect.catch((error) =>
-              Effect.succeed({ ok: false, status: 0, message: errorMessage(error) }),
-            ),
-          )
+        ? run.pipe(Effect.catch((error) => Effect.succeed({ ok: false, status: 0, message: errorMessage(error) })))
         : Effect.succeed({ ok: false, status: 401, message: "请先登录公司网关。" })
 
     const callMemory = (scope: string, query: string) =>
-      withSession(Effect.gen(function* () {
-        const params = new URLSearchParams({ scope })
-        if (query.trim()) params.set("query", query.trim())
-        const reply = yield* request(`/desk/memory?${params}`)
-        return replyResult(reply)
-      }))
+      withSession(
+        Effect.gen(function* () {
+          const params = new URLSearchParams({ scope })
+          if (query.trim()) params.set("query", query.trim())
+          const reply = yield* request(`/desk/memory?${params}`)
+          return replyResult(reply)
+        }),
+      )
 
     const remember = (scope: string, text: string) =>
-      withSession(Effect.gen(function* () {
-        const form = new URLSearchParams({ scope, text })
-        const reply = yield* request("/desk/memory/note", { method: "POST", form })
-        if (reply.status === 401) yield* dropSession()
-        return replyResult(reply)
-      }))
+      withSession(
+        Effect.gen(function* () {
+          const form = new URLSearchParams({ scope, text })
+          const reply = yield* request("/desk/memory/note", { method: "POST", form })
+          if (reply.status === 401) yield* dropSession()
+          return replyResult(reply)
+        }),
+      )
 
     const automaticMemory = (operation: "status" | "recall" | "turn" | "seal", payload?: Record<string, unknown>) =>
-      withSession(Effect.gen(function* () {
-        const reply = yield* request(`/desk/memory/automatic/${operation}`, {
-          method: operation === "status" ? "GET" : "POST",
-          ...(payload ? { json: payload } : {}),
-          headers: state.origin ? { origin: state.origin } : undefined,
-        })
-        if (reply.status === 401) yield* dropSession()
-        return replyResult(reply)
-      }))
+      withSession(
+        Effect.gen(function* () {
+          const reply = yield* request(`/desk/memory/automatic/${operation}`, {
+            method: operation === "status" ? "GET" : "POST",
+            ...(payload ? { json: payload } : {}),
+            headers: state.origin ? { origin: state.origin } : undefined,
+          })
+          if (reply.status === 401) yield* dropSession()
+          return replyResult(reply)
+        }),
+      )
 
-    const taskCall = (path: string, init?: { method?: "GET" | "POST"; json?: Record<string, string | number>; form?: URLSearchParams }) =>
-      withSession(Effect.gen(function* () {
-        const reply = yield* request(path, {
-          ...init,
-          headers: { accept: "application/json" },
-        })
-        if (reply.status === 401) yield* dropSession()
-        return replyResult(reply)
-      }))
+    const taskCall = (
+      path: string,
+      init?: { method?: "GET" | "POST"; json?: Record<string, string | number>; form?: URLSearchParams },
+    ) =>
+      withSession(
+        Effect.gen(function* () {
+          const reply = yield* request(path, {
+            ...init,
+            headers: { accept: "application/json" },
+          })
+          if (reply.status === 401) yield* dropSession()
+          return replyResult(reply)
+        }),
+      )
 
     const share = () =>
-      withSession(Effect.gen(function* () {
-        yield* refreshShare()
-        const reply = yield* request("/desk/share-config")
-        return replyResult(reply)
-      }))
+      withSession(
+        Effect.gen(function* () {
+          yield* refreshShare()
+          const reply = yield* request("/desk/share-config")
+          return replyResult(reply)
+        }),
+      )
 
     const usage = (range: string) =>
-      withSession(Effect.gen(function* () {
-        const reply = yield* request(`/desk/api/usage?range=${encodeURIComponent(range)}`)
-        if (reply.status === 401) yield* dropSession()
-        return replyResult(reply)
-      }))
+      withSession(
+        Effect.gen(function* () {
+          const reply = yield* request(`/desk/api/usage?range=${encodeURIComponent(range)}`)
+          if (reply.status === 401) yield* dropSession()
+          // 4.0 网关没有员工用量接口：按“账本不可用”返回，工作台显示不可用状态而不是整页报错。
+          if (reply.status === 404 || reply.status === 405)
+            return { ok: true, status: 200, data: { state: "unavailable" } }
+          return replyResult(reply)
+        }),
+      )
 
     const noticeAck = (id: number) =>
-      withSession(Effect.gen(function* () {
-        const reply = yield* request("/desk/notices/ack", {
-          method: "POST",
-          form: new URLSearchParams({ id: String(id) }),
-        })
-        if (reply.status === 401) yield* dropSession()
-        if (reply.ok) yield* refreshNotices()
-        return replyResult(reply)
-      }))
+      withSession(
+        Effect.gen(function* () {
+          const reply = yield* request("/desk/notices/ack", {
+            method: "POST",
+            form: new URLSearchParams({ id: String(id) }),
+          })
+          if (reply.status === 401) yield* dropSession()
+          if (reply.ok) yield* refreshNotices()
+          return replyResult(reply)
+        }),
+      )
 
     yield* attachAutomaticMemory({
       ctx,
@@ -533,9 +687,20 @@ export const Plugin = define({
         memorySeal: (input) => automaticMemory("seal", input.payload),
         tasks: (input) => taskCall(`/desk/tasks?page=${input.page ?? 1}`),
         task: (input) => taskCall(`/desk/tasks/${input.id}`),
-        taskAction: (input) => taskCall(`/desk/tasks/${input.id}/${input.action}`, { method: "POST", json: input.fields }),
+        taskAction: (input) =>
+          taskCall(`/desk/tasks/${input.id}/${input.action}`, { method: "POST", json: input.fields }),
         taskNative: (input) => taskCall(input.id ? `/desk/tasks/${input.id}/native` : "/desk/tasks/native"),
-        taskBinding: () => taskCall("/desk/tasks/binding"),
+        taskBinding: () =>
+          withSession(
+            Effect.gen(function* () {
+              const reply = yield* request("/desk/tasks/binding", { headers: { accept: "application/json" } })
+              if (reply.status === 401) yield* dropSession()
+              if (reply.ok && reply.body === undefined && reply.text.includes("<")) {
+                return { ok: true, status: 200, data: legacyTaskBinding(reply.text) }
+              }
+              return replyResult(reply)
+            }),
+          ),
         taskBind: (input) =>
           taskCall("/desk/tasks/binding", {
             method: "POST",
@@ -610,18 +775,26 @@ export const Plugin = define({
           ...(defaultVariant ? { experimental: { defaultVariant } } : {}),
         }
       })
+      const sessionHeaders: Record<string, string> =
+        state.authMode === "cookie"
+          ? {
+              Cookie: `${state.cookieName ?? legacyCookieName(state.origin)}=${state.token}`,
+              // 4.0 模型 API 对非目录请求同样校验 Origin，原生 Provider 必须显式携带网关源。
+              Origin: state.origin,
+            }
+          : { "x-valimart-session": state.token }
       providers.add({
         info: {
           id: providerID,
           name: "Valimart Harness",
           activation: "enabled",
           package: PROVIDER_PACKAGE,
-          headers: { "x-valimart-session": state.token },
+          headers: sessionHeaders,
           settings: {
             baseURL: `${state.origin}/desk/model-api/v1`,
             provider: PROVIDER_ID,
             apiKey: state.token,
-            headers: { "x-valimart-session": state.token },
+            headers: sessionHeaders,
           },
         },
         models,
@@ -651,9 +824,7 @@ export const Plugin = define({
               return yield* Effect.fail(new Error(replyResult(reply).message ?? "公司网页搜索暂不可用。"))
             }
             const body =
-              reply.body && typeof reply.body === "object"
-                ? (reply.body as { results?: unknown })
-                : undefined
+              reply.body && typeof reply.body === "object" ? (reply.body as { results?: unknown }) : undefined
             const rows = Array.isArray(body?.results) ? body.results : []
             const results: WebSearch.Result[] = []
             for (const row of rows) {
@@ -768,8 +939,7 @@ export const Plugin = define({
         name: "valimart_zentao_tasks",
         description: "读取当前员工在禅道中的任务列表。",
         input: Schema.Struct({ page: Schema.optional(Schema.Number) }),
-        execute: (input) =>
-          taskCall(`/desk/tasks?page=${input.page ?? 1}`).pipe(Effect.flatMap(toolResult)),
+        execute: (input) => taskCall(`/desk/tasks?page=${input.page ?? 1}`).pipe(Effect.flatMap(toolResult)),
       })
       editor.add({
         name: "valimart_zentao_task",
@@ -779,7 +949,8 @@ export const Plugin = define({
       })
       editor.add({
         name: "valimart_zentao_task_action",
-        description: "对禅道任务执行动作。提交前必须使用 valimart_zentao_task 返回的表单字段，写入由网关确认且不会自动重试。",
+        description:
+          "对禅道任务执行动作。提交前必须使用 valimart_zentao_task 返回的表单字段，写入由网关确认且不会自动重试。",
         input: Schema.Struct({
           id: Schema.Number,
           action: Schema.String,

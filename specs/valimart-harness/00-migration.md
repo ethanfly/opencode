@@ -146,6 +146,36 @@ company/gateway
 - Desktop and TUI never receive the token. They read sanitized status and data through
   `valimart.harness` RPC methods and re-read after mutation events.
 
+### Legacy 4.0 gateway compatibility
+
+The deployed 4.0 gateway (`huilima-gateway` 4.0.x, e.g. 4.0.18) predates the explicit
+`x-valimart-session` API. A 5.0 client must keep working against it without weakening the
+5.0 credential boundary:
+
+- Reachability probing first calls `GET /desk/api/session`; only when that route is
+  missing (`404`/`405`) does it fall back to `GET /desk/session`, which exists in both
+  gateway generations. A reachable 4.0 gateway is never reported as unreachable.
+- Sign-in first tries `POST /desk/api/session` (JSON). When that route is missing, the
+  plugin falls back to the 4.0 form login `POST /desk/login` with the exact configured
+  `Origin` header and a manual redirect. Only the expected session cookie
+  (`__Host-huilima` on HTTPS, `huilima_local` on HTTP) with a 64-hex value is accepted,
+  and the employee identity is read from `GET /desk/me`. The opaque cookie value is
+  stored in the same server-side credential entry (metadata records the legacy cookie
+  mode and cookie name); it never reaches RPC output, UI stores, or logs.
+- In legacy cookie mode every gateway request sends `Cookie: <name>=<token>` instead of
+  `x-valimart-session`, and non-GET requests add `Origin: <gateway origin>` so the 4.0
+  CSRF checks pass. The company model provider gets the same `Cookie` and `Origin`
+  headers so `/desk/model-api/*` authenticates. Logout uses `POST /desk/logout` in legacy mode and
+  `DELETE /desk/api/session` in 5.0 mode. `401` still drops the session without retry.
+- Endpoints added after 4.0 degrade instead of failing the whole workbench:
+  `GET /desk/api/usage` returning `404`/`405` is reported as
+  `{ state: "unavailable" }` so the usage tab shows its unavailable state; the 4.0
+  `GET /desk/tasks/binding` HTML page is mapped to the existing `binding`/`disabled`
+  result shapes by its known page markers, while JSON task endpoints keep working via
+  `Accept: application/json`.
+- The 5.0 gateway path stays the default and unchanged: JSON session API,
+  `x-valimart-session`, explicit-session CSRF exemption, and `/desk/api/usage`.
+
 ### Failure and recovery rules
 
 - `401` from any gateway API transitions the plugin to signed-out, clears cached employee
@@ -174,6 +204,16 @@ company/gateway
 - The live server RPC exercises sign-in, model catalog, memory, ZenTao tasks and
   actions, notices, shared configuration, usage, sign-out, and gateway `401`
   cleanup.
+- A legacy 4.0 gateway fixture proves probe fallback, form login cookie capture and
+  storage, cookie/origin request headers, model provider cookie headers, task-binding
+  HTML mapping, usage `unavailable` degradation, and logout revocation. The opt-in live
+  regression (`VALIMART_LIVE_GATEWAY` + `VALIMART_LIVE_ACCOUNT` +
+  `VALIMART_LIVE_CREDENTIAL_FILE`, the last pointing to a 0600 file holding the test
+  employee password because the test preload strips credential-like environment
+  variables) runs the same plugin RPC flow against the deployed gateway and is skipped
+  when those variables are absent. When `VALIMART_LIVE_CHAT_MODEL` names a catalog model,
+  it also sends one real chat completion using the company provider's Cookie/Origin
+  headers.
 - Desktop fixture/story exercises sign-in, panels, sidebar, settings, and dialog layout.
 - Configuration tests prove canonical `valimart-harness` paths and legacy compatibility.
 - Global path tests prove `valimart-harness` data/cache/config/state roots across the util layer, SDK service discovery, CLI service registration/debug paths, and remote shell output storage.

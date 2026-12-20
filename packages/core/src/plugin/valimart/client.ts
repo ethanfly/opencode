@@ -87,15 +87,60 @@ export interface Reply {
   readonly body?: unknown
   readonly text: string
   readonly error?: string
+  // 4.0 网关表单登录用 303 + Set-Cookie 交付会话；只供服务端登录流程读取，不进入 RPC 输出。
+  readonly setCookie?: readonly string[]
 }
 
 export interface RequestInput {
   readonly method?: "GET" | "POST" | "DELETE"
   readonly token?: string
+  readonly cookie?: { readonly name: string; readonly value: string }
   readonly json?: unknown
   readonly form?: URLSearchParams
   readonly headers?: Record<string, string>
   readonly timeoutMs?: number
+  readonly redirect?: "error" | "manual"
+}
+
+// 4.0 网关按协议区分员工会话 Cookie 名；5.0 网关保留同名 Cookie 兼容浏览器会话。
+export const legacyCookieName = (origin: string) =>
+  new URL(origin).protocol === "https:" ? "__Host-huilima" : "huilima_local"
+
+export interface LegacySessionCookie {
+  readonly name: string
+  readonly value: string
+  readonly expiresAt?: number
+}
+
+// 只接受网关协议规定的 Cookie 名和 64 位十六进制会话值，忽略登录页可能附带的其它 Cookie。
+export function parseLegacySessionCookie(
+  origin: string,
+  setCookie: readonly string[] | undefined,
+  now = Date.now(),
+): LegacySessionCookie | undefined {
+  if (!setCookie?.length) return
+  const expected = legacyCookieName(origin)
+  for (const header of setCookie) {
+    const [pair, ...attributes] = header.split(";")
+    const separator = pair.indexOf("=")
+    if (separator < 0) continue
+    const name = pair.slice(0, separator).trim()
+    const value = pair.slice(separator + 1).trim()
+    if (name !== expected || !/^[a-f0-9]{64}$/i.test(value)) continue
+    let expiresAt: number | undefined
+    for (const attribute of attributes) {
+      const [key, raw] = attribute.split("=")
+      const label = key.trim().toLowerCase()
+      if (label === "max-age") {
+        const seconds = Number(raw?.trim())
+        if (Number.isFinite(seconds) && seconds > 0) expiresAt = now + seconds * 1000
+      } else if (label === "expires" && expiresAt === undefined) {
+        const parsed = Date.parse(raw?.trim() ?? "")
+        if (Number.isFinite(parsed)) expiresAt = parsed
+      }
+    }
+    return { name, value: value.toLowerCase(), ...(expiresAt !== undefined ? { expiresAt } : {}) }
+  }
 }
 
 export function normalizeOrigin(input: string): string | undefined {
@@ -121,7 +166,11 @@ export function requestEffect(origin: string, path: string, input: RequestInput 
         accept: "application/json",
         ...input.headers,
       }
-      if (input.token) {
+      if (input.cookie) {
+        // 4.0 网关只从 Cookie 读取员工会话；续期标记与浏览器会话保持一致。
+        headers.cookie = `${input.cookie.name}=${input.cookie.value}`
+        headers["x-huilima-session-renewal"] = "1"
+      } else if (input.token) {
         headers["x-valimart-session"] = input.token
         headers["x-huilima-session-renewal"] = "1"
       }
@@ -137,7 +186,7 @@ export function requestEffect(origin: string, path: string, input: RequestInput 
         method: input.method ?? "GET",
         headers,
         body,
-        redirect: "error",
+        redirect: input.redirect ?? "error",
         signal: AbortSignal.timeout(input.timeoutMs ?? REQUEST_TIMEOUT_MS),
       })
       const text = response.status === 204 ? "" : await response.text()
@@ -149,7 +198,15 @@ export function requestEffect(origin: string, path: string, input: RequestInput 
           parsed = undefined
         }
       }
-      return { status: response.status, ok: response.ok, body: parsed, text }
+      const readSetCookie = (response.headers as { getSetCookie?: () => string[] }).getSetCookie
+      const setCookie = typeof readSetCookie === "function" ? readSetCookie.call(response.headers) : []
+      return {
+        status: response.status,
+        ok: response.ok,
+        body: parsed,
+        text,
+        ...(setCookie.length ? { setCookie } : {}),
+      }
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   })
@@ -172,7 +229,7 @@ export function replyResult(reply: Reply) {
   const fromObject =
     body && typeof body === "object" && "message" in body
       ? typeof (body as { message?: unknown }).message === "string"
-        ? ((body as { message: string }).message)
+        ? (body as { message: string }).message
         : undefined
       : undefined
   const message = !reply.ok
@@ -207,10 +264,14 @@ export function decodeNoticeList(value: unknown) {
 }
 
 export function probeGateway(origin: string) {
-  return requestEffect(origin, "/desk/api/session", { timeoutMs: 3_000 }).pipe(
-    Effect.map((reply) => reply.status === 200 || reply.status === 401 || reply.status === 204),
-    Effect.catch(() => Effect.succeed(false)),
-  )
+  return Effect.gen(function* () {
+    const current = yield* requestEffect(origin, "/desk/api/session", { timeoutMs: 3_000 })
+    if (current.status === 200 || current.status === 204 || current.status === 401) return true
+    if (current.status !== 404 && current.status !== 405) return false
+    // 4.0 网关没有 /desk/api/session；/desk/session 在两代网关都存在，仅用于确认网关可达。
+    const legacy = yield* requestEffect(origin, "/desk/session", { timeoutMs: 3_000 })
+    return legacy.status === 200 || legacy.status === 204 || legacy.status === 401
+  }).pipe(Effect.catch(() => Effect.succeed(false)))
 }
 
 export async function discoverMulticast(publicKeyFile: string): Promise<string | undefined> {

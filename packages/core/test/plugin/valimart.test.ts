@@ -7,6 +7,7 @@ import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { Provider } from "@opencode/core/provider"
 import { ValimartPlugin } from "@opencode/core/plugin/valimart/index"
 import type { Reply, RequestInput } from "@opencode/core/plugin/valimart/client"
 import { attachAutomaticMemory } from "@opencode/core/plugin/valimart/memory"
@@ -751,4 +752,208 @@ it.live("automatic memory drops the employee session on 401 and stops recording"
     expect(context.system).toHaveLength(0)
     expect(harness.requests.map((item) => item.path)).toEqual(["/desk/memory/automatic/recall"])
   }),
+)
+
+const legacyEmployee = {
+  employeeId: "emp-legacy",
+  displayName: "4.0 网关员工",
+  roleId: "dev",
+  writableScopes: ["personal"],
+}
+const legacyToken = "9f2c7a1b4d6e8053".repeat(4)
+const legacyCookie = `huilima_local=${legacyToken}`
+
+type LegacyGatewayState = {
+  issued?: string
+  revoked: boolean
+  originFailures: number
+  logoutRequests: number
+  notes: string[]
+  acks: string[]
+  taskActions: unknown[]
+}
+
+const legacyHtml = (body: string, status = 200) =>
+  new Response(`<!doctype html><html><body>${body}</body></html>`, {
+    status,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  })
+
+// 模拟部署中的 4.0 网关：没有 /desk/api/session 与 /desk/api/usage，登录为表单 + Cookie，POST 要求同源 Origin。
+const withLegacyGateway = <A, E, R>(run: (origin: string, state: LegacyGatewayState) => Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const state: LegacyGatewayState = {
+        issued: undefined,
+        revoked: false,
+        originFailures: 0,
+        logoutRequests: 0,
+        notes: [],
+        acks: [],
+        taskActions: [],
+      }
+      const server = Bun.serve({
+        port: 0,
+        fetch: async (request) => {
+          const url = new URL(request.url)
+          const cookie = request.headers.get("cookie") ?? ""
+          const authorized =
+            Boolean(state.issued) && !state.revoked && cookie.split(";").some((value) => value.trim() === legacyCookie)
+          const sameOrigin = request.headers.get("origin") === url.origin
+          const rejectOrigin = () => {
+            state.originFailures++
+            return json({ error: { message: "来源不匹配" } }, 403)
+          }
+          if (url.pathname === "/desk/api/session") return new Response("未找到", { status: 404 })
+          if (url.pathname === "/desk/session") return new Response(null, { status: authorized ? 204 : 401 })
+          if (url.pathname === "/desk/login" && request.method === "POST") {
+            if (!sameOrigin) return rejectOrigin()
+            const form = new URLSearchParams(await request.text())
+            if (form.get("account") !== "legacy-employee" || form.get("password") !== "legacy-password")
+              return legacyHtml("<p>账号或密码不正确。</p>", 401)
+            state.issued = legacyToken
+            state.revoked = false
+            return new Response(null, {
+              status: 303,
+              headers: {
+                location: "/desk/",
+                "set-cookie": `${legacyCookie}; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax`,
+              },
+            })
+          }
+          if (url.pathname === "/desk/me") {
+            if (!authorized) return json({ error: { message: "请重新登录公司网关。" } }, 401)
+            return json(legacyEmployee)
+          }
+          if (!authorized) return json({ error: { message: "请重新登录公司网关。" } }, 401)
+          if (url.pathname === "/desk/model-api/v1/models") return json(catalog)
+          if (url.pathname === "/desk/share-config") return json({ skills: [], mcpServers: [] })
+          if (url.pathname === "/desk/notices" && request.method === "GET")
+            return json({ items: [{ id: 7, taskId: 42, title: "任务指派" }] })
+          if (url.pathname === "/desk/notices/ack" && request.method === "POST") {
+            if (!sameOrigin) return rejectOrigin()
+            state.acks.push(await request.text())
+            return new Response(null, { status: 204 })
+          }
+          if (url.pathname === "/desk/memory/note" && request.method === "POST") {
+            if (!sameOrigin) return rejectOrigin()
+            state.notes.push(await request.text())
+            return json({ scope: "personal", run: { id: "run-legacy" } })
+          }
+          if (url.pathname === "/desk/tasks" && request.method === "GET")
+            return json({
+              kind: "list",
+              page: 1,
+              total: 1,
+              limit: 20,
+              hasNative: true,
+              canBind: true,
+              tasks: [{ id: 42, title: "迁移验收", status: "进行中" }],
+            })
+          if (url.pathname === "/desk/tasks/binding" && request.method === "GET")
+            return legacyHtml(
+              '<a href="/desk/tasks">返回我的任务</a><form method="post" action="/desk/tasks/binding"><button>绑定并查看任务</button></form>',
+            )
+          if (url.pathname === "/desk/tasks/binding" && request.method === "POST") {
+            if (!sameOrigin) return rejectOrigin()
+            await request.json()
+            return json({ kind: "saved" })
+          }
+          if (url.pathname === "/desk/tasks/42/comment" && request.method === "POST") {
+            if (!sameOrigin) return rejectOrigin()
+            state.taskActions.push(await request.json())
+            return json({ kind: "saved" })
+          }
+          if (url.pathname === "/desk/api/usage") return new Response("未找到", { status: 404 })
+          if (url.pathname === "/desk/logout" && request.method === "POST") {
+            if (!sameOrigin) return rejectOrigin()
+            state.logoutRequests++
+            state.revoked = true
+            return new Response(null, {
+              status: 303,
+              headers: { location: "/desk/", "set-cookie": "huilima_local=; Path=/; Max-Age=0; HttpOnly" },
+            })
+          }
+          return new Response("未找到", { status: 404 })
+        },
+      })
+      return { server, state }
+    }),
+    ({ server, state }) => run(server.url.origin, state),
+    ({ server }) => Effect.promise(() => server.stop(true)),
+  )
+
+it.live("keeps working against a deployed 4.0 gateway with cookie sessions", () =>
+  withLegacyGateway((origin, gateway) =>
+    withEnv(
+      {
+        VALIMART_GATEWAY_ORIGIN: origin,
+        HUILIMA_GATEWAY_ORIGIN: undefined,
+        VALIMART_FASTSH_PATH: undefined,
+      },
+      () =>
+        Effect.gen(function* () {
+          const client = yield* startPlugin
+          const credentials = yield* Credential.Service
+
+          const initial = yield* eventually(client.status({}), (status) => status.phase === "signed-out")
+          expect(initial.gatewayHealth).toBe("unknown")
+          expect(initial.lastError).toBeUndefined()
+
+          const rejected = yield* client.login({ account: "legacy-employee", password: "wrong-password" })
+          expect(rejected.phase).toBe("signed-out")
+          expect(rejected.lastError).toBe("账号或密码不正确。")
+
+          const signedIn = yield* client.login({ account: "legacy-employee", password: "legacy-password" })
+          expect(signedIn.lastError).toBeUndefined()
+          expect(signedIn.phase).toBe("ready")
+          expect(signedIn.employee?.employeeId).toBe("emp-legacy")
+          expect(signedIn.modelCount).toBe(2)
+          expect(JSON.stringify(signedIn)).not.toContain(legacyToken)
+
+          const stored = yield* credentials.list(integrationID)
+          expect(stored).toHaveLength(1)
+          const value = stored[0]?.value
+          expect(value?.type === "key" ? value.key : undefined).toBe(legacyToken)
+          expect(value?.type === "key" ? value.metadata?.authMode : undefined).toBe("cookie")
+          expect(value?.type === "key" ? value.metadata?.cookieName : undefined).toBe("huilima_local")
+
+          const models = yield* client.models({})
+          expect(models.ok).toBe(true)
+          const providers = yield* Provider.Service
+          const provider = yield* providers.get(Provider.ID.make("valimart"))
+          expect(provider?.headers?.Cookie).toBe(legacyCookie)
+          expect(provider?.headers?.Origin).toBe(origin)
+
+          const note = yield* client.memoryNote({ scope: "personal", text: "4.0 网关回归" })
+          expect(note.ok).toBe(true)
+          expect(gateway.notes).toHaveLength(1)
+
+          const ack = yield* client.noticeAck({ id: 7 })
+          expect(ack.ok).toBe(true)
+          expect(gateway.acks).toHaveLength(1)
+
+          const binding = yield* client.taskBinding({})
+          expect(binding.ok).toBe(true)
+          expect(binding.data).toEqual({ kind: "binding", canBind: true })
+
+          const tasks = yield* client.tasks({})
+          expect(tasks.ok).toBe(true)
+
+          const action = yield* client.taskAction({ id: 42, action: "comment", fields: { comment: "ok" } })
+          expect(action.ok).toBe(true)
+          expect(gateway.taskActions).toHaveLength(1)
+
+          const usage = yield* client.usage({ range: "30d" })
+          expect(usage).toEqual({ ok: true, status: 200, data: { state: "unavailable" } })
+          expect(gateway.originFailures).toBe(0)
+
+          const signedOut = yield* client.logout({})
+          expect(signedOut.phase).toBe("signed-out")
+          expect(gateway.logoutRequests).toBe(1)
+          expect(gateway.revoked).toBe(true)
+          expect(yield* credentials.list(integrationID)).toEqual([])
+        }),
+    ),
+  ),
 )
