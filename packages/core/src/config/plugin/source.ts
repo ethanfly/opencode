@@ -4,6 +4,7 @@ import { Directory, Document, type Entry } from "@opencode/schema/config"
 import { ConfigPlugin } from "@opencode/schema/config/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
 import { containsDirectory, sameDirectory } from "@opencode/util/path"
+import { LEGACY_PROJECT_CONFIG_DIRECTORY, PROJECT_CONFIG_DIRECTORY } from "@opencode/util/product"
 import { Host } from "@opencode/plugin/host"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Option, PubSub, Scope, Stream } from "effect"
@@ -221,7 +222,15 @@ const shadowNestedWorktree = Effect.fnUntraced(function* (
   }
   const roots = new Map(
     yield* Effect.forEach(
-      [...new Set(items.map((item) => item.root).filter((root) => path.basename(root) === ".opencode"))],
+      [
+        ...new Set(
+          items
+            .map((item) => item.root)
+            .filter((root) =>
+              [PROJECT_CONFIG_DIRECTORY, LEGACY_PROJECT_CONFIG_DIRECTORY].includes(path.basename(root)),
+            ),
+        ),
+      ],
       (root) => fs.resolve(path.dirname(root)).pipe(Effect.map((parent) => [root, parent] as const)),
     ),
   )

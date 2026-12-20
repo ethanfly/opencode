@@ -1,4 +1,5 @@
 import { Global } from "@opencode/util/global"
+import { CONFIG_NAMES, LEGACY_CONFIG_NAMES } from "@opencode/util/product"
 import { AppProcess } from "@opencode/util/process"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_LOCAL, OPENCODE_VERSION } from "../version"
@@ -196,7 +197,8 @@ const make = Effect.gen(function* () {
   const npm = prefixNpm ?? "npm"
 
   const readPolicy = Effect.fnUntraced(function* () {
-    const values = yield* Effect.forEach(["config.json", "opencode.json", "opencode.jsonc"], (name) =>
+    // 先读旧配置，再读 Valimart 规范配置，findLast 保证规范配置覆盖旧值。
+    const values = yield* Effect.forEach(["config.json", ...LEGACY_CONFIG_NAMES, ...CONFIG_NAMES], (name) =>
       fs.readFileString(path.join(global.config, name)).pipe(
         Effect.map(decodePolicy),
         Effect.orElseSucceed(() => undefined),

@@ -169,6 +169,7 @@ company/gateway
   settings pages.
 - Desktop fixture/story exercises sign-in, panels, sidebar, settings, and dialog layout.
 - Configuration tests prove canonical `valimart-harness` paths and legacy compatibility.
+- Global path tests prove `valimart-harness` data/cache/config/state roots across the util layer, SDK service discovery, CLI service registration/debug paths, and remote shell output storage.
 - `bun run --cwd packages/core script/test.ts test/plugin/valimart.test.ts` proves credential isolation, image model typing, catalog separation, AnySearch cleanup/filtering, local search-default preservation, and 401 session drop without retry.
 
 ## Desktop workbench and settings acceptance

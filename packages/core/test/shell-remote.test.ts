@@ -512,7 +512,7 @@ describe("Shell unified lifecycle and remote output capture", () => {
       const longOutput = [Buffer.from(Array.from({ length: 2050 }, (_, i) => `line ${i}\n`).join(""))]
       const remote = makeRemoteEnv("pro", { home: "/home/alice", chunks: longOutput })
       const offline = makeRemoteEnv("broken", { home: "/home/bob", chunks: longOutput })
-      const remoteDir = "/home/alice/.cache/opencode/shell"
+      const remoteDir = "/home/alice/.cache/valimart-harness/shell"
       const expiredShell = `${remoteDir}/sh_000000000001expired.out`
       const expiredOther = `${remoteDir}/notes.out`
       const recentShell = `${remoteDir}/sh_ffffffffffffrecent.out`
@@ -666,7 +666,7 @@ describe("Shell worker-owned remote output files", () => {
         const shell = yield* Shell.Service
 
         const empty = yield* shell.create({ command: "true", cwd: "/work", environment: machine.environment })
-        expect(worker.runs[0]?.outputFile).toBe(`/home/worker/.cache/opencode/shell/${empty.id}.out`)
+        expect(worker.runs[0]?.outputFile).toBe(`/home/worker/.cache/valimart-harness/shell/${empty.id}.out`)
         yield* worker.runs[0]!.exit(0)
         expect((yield* shell.result(empty)).capture).toEqual({ output: "", truncated: false })
         expect(fsCalls(worker.received, "read")).toHaveLength(0)

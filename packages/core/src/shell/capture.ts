@@ -4,6 +4,7 @@ import path from "path"
 import { createWriteStream, type WriteStream } from "node:fs"
 import { Duration, Effect, Latch, Result } from "effect"
 import type { Shell } from "@opencode/schema/shell"
+import { PRODUCT_SLUG } from "@opencode/util/product"
 import { Environment } from "../environment/index.js"
 import { Machine } from "../machine/index.js"
 
@@ -50,7 +51,7 @@ export const remoteStoragePath = Effect.fnUntraced(function* (
     return path.win32.join(root.length > 2 ? root : "C:\\", `opencode-shell-${projectID}`, `${id}.out`)
   }
   return home && home !== "/"
-    ? path.posix.join(home, ".cache", "opencode", "shell", `${id}.out`)
+    ? path.posix.join(home, ".cache", PRODUCT_SLUG, "shell", `${id}.out`)
     : `/tmp/opencode-shell-${projectID}/${id}.out`
 })
 

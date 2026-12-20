@@ -41,7 +41,8 @@ function fail(message: string) {
  * always resolve the same registration path.
  */
 export function fallback() {
-  return join(process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"), "opencode", "service.json")
+  // 与 CLI 的 Global 路径保持一致，产品目录已由 opencode 迁移为 valimart-harness。
+  return join(process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"), "valimart-harness", "service.json")
 }
 
 /** Whether two registrations describe the same service instance. */
