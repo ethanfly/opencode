@@ -22,7 +22,7 @@ const BODY = Object.freeze({
 })
 
 function fieldGroup(label, editor, props) {
-    return ui.col({ w: "full", gap: 8 }, [
+    return ui.col({ key: props.key ? props.key + "-group" : undefined, w: "full", gap: 8 }, [
         ui.text(label, LABEL),
         ui.field({
             editor,
@@ -63,68 +63,82 @@ function errorLine(message) {
     )
 }
 
-view.login = function (env) {
+view.login = function (env, narrow) {
     const { I18n, state, actions, editors } = env
-    const status = state.status
-    const children = [
-        ui.text(I18n.T("login.description"), BODY),
-        ...(status && status.gatewayOrigin
-            ? [
-                  ui.row({ w: "full", gap: 8, align: "center" }, [
-                      ui.icon("server", { size: 14, color: "icon-weak" }),
-                      ui.text(status.gatewayOrigin, {
-                          size: 12,
-                          weight: "regular",
-                          lineHeight: 18,
-                          color: "text-weak",
-                          mono: true,
-                          wrap: true,
-                          grow: 1,
-                      }),
-                  ]),
-              ]
-            : []),
+    const login = state.login
+    const busy = login.phase === "verifying" || login.phase === "authenticating"
+    const checking = login.phase === "checking"
+    const credentials = login.phase === "credentials" || login.phase === "authenticating"
+    const managed = state.status?.originSource === "environment"
+    const address = login.phase === "address" || (login.phase === "verifying" && !managed)
+    const inset = narrow ? 16 : 24
+    const incomplete = credentials ? !editors.account.Text().trim() || !editors.password.Text() : address && !editors.loginOrigin.Text().trim()
+    const submit = login.phase === "verifying" ? "login.verifying" : login.phase === "authenticating" ? "login.signingIn"
+        : credentials ? "action.login" : address && editors.loginOrigin.Text().trim() !== login.origin ? "login.connect" : "action.retry"
+    const subtitle = checking ? "login.checking" : credentials ? "login.description" : address ? "login.manual"
+        : login.phase === "service" ? "login.unavailable" : "login.managed"
+    const fields = []
+    if (checking) fields.push(ui.loader({ size: 18 }))
+    if (address) fields.push(fieldGroup(I18n.T("field.gatewayOrigin"), editors.loginOrigin, {
+        key: "valimart-login-origin",
+        dir: "ltr",
+        placeholder: I18n.T("placeholder.gatewayOrigin"),
+        invalid: Boolean(login.message),
+        disabled: busy,
+    }))
+    if (credentials) fields.push(
         fieldGroup(I18n.T("field.account"), editors.account, {
             key: "valimart-login-account",
             placeholder: I18n.T("placeholder.account"),
-            invalid: Boolean(state.loginError),
-            disabled: state.pending === "login",
+            disabled: busy,
         }),
         fieldGroup(I18n.T("field.password"), editors.password, {
             key: "valimart-login-password",
             placeholder: I18n.T("placeholder.password"),
             secure: true,
-            invalid: Boolean(state.loginError),
-            disabled: state.pending === "login",
+            invalid: Boolean(login.message),
+            disabled: busy,
         }),
-        ...(state.loginError ? [errorLine(state.loginError)] : []),
-    ]
-    const footer = ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
-        ui.spacer(),
-        ui.button({
-            key: "valimart-login-cancel",
-            text: I18n.T("action.cancel"),
-            variant: "ghost",
-            disabled: state.pending === "login",
-            onPress: () => actions.closeLogin(),
-        }),
-        ui.button({
-            key: "valimart-login-submit",
-            text: I18n.T("action.signIn"),
-            icon: "lock",
-            variant: "contrast",
-            disabled: state.pending === "login" || editors.account.Text().trim() === "" || editors.password.Text() === "",
-            loading: state.pending === "login",
-            onPress: () => actions.submitLogin(),
-        }),
-    ])
-    return ui.col({ key: "valimart-login-dialog", w: "full", h: 368 }, [
-        ui.dialogHeader({
-            title: I18n.T("login.title"),
-            closeLabel: I18n.T("action.close"),
-        }),
-        ui.col({ key: "valimart-login-body", w: "full", px: 16, pb: 14, gap: 14 }, children),
-        ui.row({ w: "full", px: 16, pb: 14 }, [footer]),
+    )
+    if (login.message) fields.push(errorLine(login.message))
+    // normal 由宿主按内容居中并负责滚动，避免 tall 将短表单锚在窗口上方。
+    return ui.col({ key: "valimart-login-dialog", w: "full" }, [
+        ui.row({ key: "login-heading", w: "full", px: inset, pt: inset, pb: narrow ? 12 : 20, align: "center", gap: 12 }, [
+            ui.icon("valimart", { size: narrow ? 36 : 44, shrink: false }),
+            ui.col({ grow: 1, minW: 0, gap: 4 }, [
+                ui.text("Valimart Harness", { size: narrow ? 18 : 20, weight: "semibold", lineHeight: 26, color: "text-strong", wrap: true }),
+                ui.text(I18n.T(subtitle), BODY),
+            ]),
+            ui.iconButton({
+                key: "login-close",
+                label: I18n.T("action.close"),
+                icon: "close",
+                variant: "ghost-muted",
+                disabled: busy,
+                onPress: () => actions.closeLogin(),
+            }),
+        ]),
+        ...(fields.length ? [ui.col({ key: "login-body", w: "full", px: inset, py: 4, gap: narrow ? 10 : 16, align: "center" }, fields)] : []),
+        ui.row({ key: "login-actions", w: "full", px: inset, pt: narrow ? 12 : 20, pb: inset, gap: 12, align: "center", wrap: true }, [
+            ui.button({
+                key: "valimart-login-cancel",
+                text: I18n.T("login.later"),
+                size: "large",
+                variant: "ghost",
+                disabled: busy,
+                onPress: () => actions.closeLogin(),
+            }),
+            ...(checking ? [] : [ui.button({
+                key: "valimart-login-submit",
+                text: I18n.T(submit),
+                size: "large",
+                variant: "contrast",
+                grow: 1,
+                disabled: busy || incomplete,
+                loading: busy,
+                onPress: () => actions.submitLogin(),
+            })]),
+        ]),
     ])
 }
 

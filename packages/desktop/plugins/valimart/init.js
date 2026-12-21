@@ -40,10 +40,12 @@ module.exports = plugin.defineWindow((ctx) => {
     const System = ctx.GetService("System")
     const Commands = ctx.GetService("Commands")
     const App = ctx.GetService("App")
+    const invite = ctx.GetService("Store").Value("gatewayInvite", false)
 
     const changed = ctx.CreateSignal()
     const editors = {
         origin: ctx.CreateEditor(""),
+        loginOrigin: ctx.CreateEditor(""),
         account: ctx.CreateEditor(""),
         password: ctx.CreateEditor(""),
         memoryQuery: ctx.CreateEditor(""),
@@ -63,7 +65,7 @@ module.exports = plugin.defineWindow((ctx) => {
         tab: "overview",
         pending: null,
         error: null,
-        loginError: null,
+        login: { phase: "closed" },
         bindingError: null,
         memoryScope: "personal",
         memoryQuery: "",
@@ -97,7 +99,7 @@ module.exports = plugin.defineWindow((ctx) => {
         return env.version()
     }
 
-    for (const key of ["account", "password", "memoryQuery", "memoryNote", "bindingAccount", "bindingPassword"]) {
+    for (const key of ["memoryQuery", "memoryNote", "bindingAccount", "bindingPassword"]) {
         editors[key].Changed.Connect(() => {
             changed.Fire()
         })
@@ -114,12 +116,14 @@ module.exports = plugin.defineWindow((ctx) => {
     editors.origin.Submitted.Connect(() => {
         void actions.configure()
     })
-    editors.account.Submitted.Connect(() => {
-        void actions.submitLogin()
-    })
-    editors.password.Submitted.Connect(() => {
-        void actions.submitLogin()
-    })
+    for (const editor of [editors.loginOrigin, editors.account, editors.password]) {
+        editor.Changed.Connect(() => {
+            // 失败后程序清空密码也会异步触发 Changed，不能把刚返回的错误一起清掉。
+            if (editor === editors.password && !editor.Text()) return fire()
+            loginEvent({ type: "edit" })
+        })
+        editor.Submitted.Connect(() => { void actions.submitLogin() })
+    }
     editors.memoryQuery.Submitted.Connect((text) => {
         void actions.loadMemory(text)
     })
@@ -199,8 +203,7 @@ module.exports = plugin.defineWindow((ctx) => {
     function syncStatus(next, quiet) {
         const previous = state.status
         if (!next || typeof next.phase !== "string") {
-            state.statusRequest = "unavailable"
-            fire()
+            statusUnavailable()
             return
         }
         if (machine.signedIn(previous) && machine.signedIn(next) &&
@@ -209,6 +212,7 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         state.status = next
         state.statusRequest = "ready"
+        if (state.pending !== "login") syncLogin()
         if (typeof next.lastError === "string" && next.lastError) {
             state.error = next.lastError
             if (!quiet) toastError("toast.gatewayError", next.lastError)
@@ -228,6 +232,12 @@ module.exports = plugin.defineWindow((ctx) => {
         ensureTab(state.tab, false)
     }
 
+    function statusUnavailable() {
+        state.statusRequest = "unavailable"
+        if (state.pending !== "login") syncLogin()
+        fire()
+    }
+
     actions.refreshStatus = async (quiet) => {
         if (disposed) return
         const sequence = ++statusSeq
@@ -239,8 +249,7 @@ module.exports = plugin.defineWindow((ctx) => {
             syncStatus(next, quiet === true)
         } catch {
             if (disposed || sequence !== statusSeq) return
-            state.statusRequest = "unavailable"
-            fire()
+            statusUnavailable()
         }
     }
 
@@ -266,6 +275,18 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    async function verifyOrigin(origin) {
+        const next = await rpc("configure", { origin }, 15)
+        if (disposed) return
+        if (!next?.gatewayOrigin || next.lastError || next.originSource !== "manual") {
+            // 验证失败只属于本次输入，不能写进当前网关的状态。
+            return { error: next?.lastError || I18n.T("toast.saveFailed") }
+        }
+        statusSeq += 1
+        syncStatus(next, true)
+        return { origin: next.gatewayOrigin }
+    }
+
     actions.configure = async () => {
         if (disposed || state.pending || state.status?.originSource === "environment") return
         const origin = editors.origin.Text().trim()
@@ -275,20 +296,14 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         await runPending("configure", async () => {
             state.originError = null
-            const next = await rpc("configure", { origin }, 15)
-            if (disposed) return
-            if (!next?.gatewayOrigin || next.lastError || next.originSource !== "manual") {
-                // 验证失败只属于本次输入，不能写进当前网关的状态。
-                if (editors.origin.Text().trim() === origin) {
-                    state.originError = next?.lastError || I18n.T("toast.saveFailed")
-                }
+            const result = await verifyOrigin(origin)
+            if (disposed || editors.origin.Text().trim() !== origin) return
+            if (result.error) {
+                state.originError = result.error
                 if (!state.status || state.statusRequest === "unavailable") void actions.refreshStatus(true)
                 return
             }
-            statusSeq += 1
-            syncStatus(next, true)
-            if (editors.origin.Text().trim() !== origin) return
-            editors.origin.SetText(next.gatewayOrigin)
+            editors.origin.SetText(result.origin)
             toastSuccess("toast.originSaved")
         })
     }
@@ -303,65 +318,116 @@ module.exports = plugin.defineWindow((ctx) => {
         })
     }
 
-    function openLoginDialog() {
-        editors.account.SetText("")
-        editors.password.SetText("")
-        state.loginError = null
+    function loginEvent(event) {
+        state.login = machine.loginStep(state.login, event)
         fire()
-        Dialog.Open("login", {})
+    }
+
+    function syncLogin() {
+        const before = state.login
+        if (before.phase === "closed") return
+        const status = state.status
+        if (machine.signedIn(status) && status.employee) return actions.closeLogin()
+        // 连接状态先于或晚于窗口就绪都可以。后台刷新不能覆盖员工正在修改的地址。
+        if (before.phase === "address" && status?.originSource !== "environment" &&
+            editors.loginOrigin.Text().trim() !== before.origin) return
+        loginEvent(state.statusRequest === "unavailable" ? { type: "service" } : { type: "status", status })
+        const next = state.login
+        if (next.phase === before.phase && next.origin === before.origin) return
+        if (next.origin !== before.origin || next.phase !== "credentials") editors.password.SetText("")
+        if (next.phase === "address") {
+            editors.loginOrigin.SetText(next.origin)
+            editors.loginOrigin.Focus()
+        } else if (next.phase === "credentials") {
+            editors.account.Focus()
+        }
     }
 
     actions.openLogin = () => {
-        if (!state.status?.gatewayOrigin || state.statusRequest === "unavailable") {
-            actions.openWorkbench("overview")
-            return
-        }
-        openLoginDialog()
-    }
-
-    actions.closeLogin = () => {
+        if (disposed || Dialog.IsOpen("login") || state.pending) return
         editors.account.SetText("")
         editors.password.SetText("")
-        state.loginError = null
-        Dialog.Close()
-        fire()
+        loginEvent({ type: "open" })
+        Dialog.Open("login", {})
+        syncLogin()
+    }
+
+    function acceptInvite() {
+        if (disposed || !invite.Get() || !Server.IsLocal() || !Server.IsLive()) return
+        const route = App.Route()
+        if (route.kind !== "draft" && route.kind !== "home") return
+        invite.Set(false)
+        if (!machine.signedIn(state.status) && !Dialog.AnyOpen()) actions.openLogin()
     }
 
     function cleanupLoginDismiss() {
+        loginEvent({ type: "close" })
         editors.account.SetText("")
         editors.password.SetText("")
-        state.loginError = null
-        fire()
+        editors.loginOrigin.SetText("")
+    }
+
+    actions.closeLogin = () => {
+        cleanupLoginDismiss()
+        // 宿主切换弹窗时可能直接替换旧窗口，异步回调只能关闭自己的登录框。
+        if (Dialog.IsOpen("login")) Dialog.Close()
     }
 
     actions.submitLogin = async () => {
-        if (state.pending === "login") return
-        const account = editors.account.Text().trim()
-        const password = editors.password.Text()
-        if (!account || !password) {
-            state.loginError = I18n.T("login.required")
-            fire()
-            return
+        const login = state.login
+        if (disposed || state.pending) return
+        if (login.phase === "service") {
+            loginEvent({ type: "open" })
+            return actions.refreshStatus(true)
         }
+        if (!["address", "managed", "credentials"].includes(login.phase)) return
+        const origin = login.phase === "address" ? editors.loginOrigin.Text().trim() : login.origin
+        const account = editors.account.Text().trim()
+        if (!origin) return loginEvent({ type: "fail", field: "address", message: I18n.T("toast.originRequired") })
+        if (login.phase === "credentials" && (!account || !editors.password.Text())) {
+            return loginEvent({ type: "fail", field: "credentials", message: I18n.T("login.required") })
+        }
+        loginEvent({ type: "submit" })
         await runPending("login", async () => {
             try {
-                const next = await rpc("login", { account, password }, 20)
-                const signedIn = machine.signedIn(next) && next && next.employee
-                if (!signedIn) {
-                    state.status = next || state.status
-                    state.statusRequest = "ready"
-                    state.loginError = next && next.lastError ? next.lastError : I18n.T("login.failed")
-                    fire()
+                if (login.phase !== "credentials") {
+                    // 原地址重试沿用发现流程，不能把默认或受管地址误存为手动选择。
+                    if (origin === state.status?.gatewayOrigin) {
+                        const next = await rpc("discover", {}, 15)
+                        if (disposed) return
+                        statusSeq += 1
+                        syncStatus(next, true)
+                    } else {
+                        const result = await verifyOrigin(origin)
+                        if (disposed || state.login.phase === "closed") return
+                        if (result.error) {
+                            loginEvent({ type: "fail", field: "address", message: result.error })
+                            editors.loginOrigin.Focus()
+                            return
+                        }
+                    }
+                    syncLogin()
                     return
                 }
-                Dialog.Close()
-                state.loginError = null
+                const next = await rpc("login", { account, password: editors.password.Text(), expectedOrigin: origin }, 20)
+                if (disposed) return
                 statusSeq += 1
                 syncStatus(next, true)
-                toastSuccess("toast.loginSuccess", next.employee.displayName)
-            } finally {
+                if (state.login.phase === "closed") return
                 editors.password.SetText("")
-                fire()
+                if (machine.signedIn(next) && next.employee && next.gatewayOrigin === origin) {
+                    actions.closeLogin()
+                    toastSuccess("toast.loginSuccess", next.employee.displayName)
+                } else if (next?.gatewayOrigin !== origin || next.gatewayHealth === "degraded") {
+                    syncLogin()
+                } else {
+                    loginEvent({ type: "fail", field: "credentials", message: next.lastError || I18n.T("login.failed") })
+                    editors.password.Focus()
+                }
+            } catch {
+                if (disposed || state.login.phase === "closed") return
+                editors.password.SetText("")
+                loginEvent({ type: "service" })
             }
         })
     }
@@ -771,9 +837,10 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     actions.setUsageRange = (range) => {
-        if (!["7d", "30d", "all"].includes(range)) return
+        if (range === state.usageRange || !["7d", "30d", "all"].includes(range)) return
+        // 换时间范围时不能复用上一个区间的汇总，普通刷新仍可保留同一区间的数据。
+        state.remotes.usage = machine.idle()
         state.usageRange = range
-        fire()
         void actions.loadUsage()
     }
 
@@ -835,8 +902,7 @@ module.exports = plugin.defineWindow((ctx) => {
             else {
                 statusSeq += 1
                 actions.cancelTaskDraft()
-                state.statusRequest = "unavailable"
-                fire()
+                statusUnavailable()
             }
         })
     }
@@ -875,6 +941,8 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddTitlebarItem({
         id: "status",
         show() {
+            // 标题栏按依赖缓存，订阅工作台变更才能在登录后移除加载光环并更新账号。
+            changed.Version()
             const status = state.status
             if (!status && state.statusRequest === "loading") {
                 return { label: I18n.T("titlebar.connecting"), title: I18n.T("titlebar.connecting"), icon: "valimart", busy: true }
@@ -899,7 +967,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 icon: "valimart",
             }
         },
-        run: () => actions.openWorkbench(),
+        run: () => machine.signedIn(state.status) ? actions.openWorkbench() : actions.openLogin(),
     })
 
     ctx.AddSlot({
@@ -1013,8 +1081,12 @@ module.exports = plugin.defineWindow((ctx) => {
         id: "login",
         title: I18n.T("login.title"),
         size: "normal",
-        render: (renderView) =>
-            renderView.Memo("valimart-login-dialog", env.version(editors.account, editors.password), () => getDialogs().login(env)),
+        radius: 16,
+        render: (renderView) => {
+            const narrow = Layout.Narrow()
+            const version = env.version(editors.loginOrigin, editors.account, editors.password)
+            return renderView.Memo("valimart-login-dialog", version + "|" + narrow, () => getDialogs().login(env, narrow))
+        },
         onDismiss: cleanupLoginDismiss,
     })
 
@@ -1044,7 +1116,9 @@ module.exports = plugin.defineWindow((ctx) => {
         for (const key of Object.keys(remoteSeq)) remoteSeq[key] = (remoteSeq[key] || 0) + 1
     })
 
+    invite.Changed.Connect(acceptInvite)
     task.delay(0, () => {
+        acceptInvite()
         if (!disposed) void actions.refreshStatus(true)
     })
 })

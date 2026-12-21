@@ -18,7 +18,7 @@ export type Employee = typeof Employee.Type
 export const Status = Schema.Struct({
   phase: Phase,
   gatewayOrigin: optional(Schema.String),
-  originSource: optional(Schema.Literals(["environment", "manual", "local", "discovery"])),
+  originSource: optional(Schema.Literals(["environment", "manual", "default", "local", "discovery"])),
   employee: optional(Employee),
   expiresAt: optional(Schema.Number),
   gatewayHealth: optional(Schema.Literals(["ready", "degraded", "unknown"])),
@@ -66,7 +66,9 @@ export const Definition = Rpc.define({
       output: Schema.toStandardSchemaV1(Status),
     },
     login: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({ account: Schema.String, password: Schema.String })),
+      input: Schema.toStandardSchemaV1(
+        Schema.Struct({ account: Schema.String, password: Schema.String, expectedOrigin: optional(Schema.String) }),
+      ),
       output: Schema.toStandardSchemaV1(Status),
     },
     logout: {

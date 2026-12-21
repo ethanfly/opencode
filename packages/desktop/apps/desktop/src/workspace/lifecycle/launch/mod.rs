@@ -461,6 +461,8 @@ pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let started = crate::plugin_host::first_frame(s);
+    #[cfg(not(target_arch = "wasm32"))]
+    onboarding::invite_employee(s, tx);
     if started { tx.instant(); }
     started
 }

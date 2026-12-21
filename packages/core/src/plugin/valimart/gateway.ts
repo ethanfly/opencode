@@ -5,14 +5,13 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Semaphore } from "effect"
 import type { GatewayEmployee, ModelCatalog, ShareConfig } from "./client.js"
 
-type OriginSource = "environment" | "manual" | "local" | "discovery"
 type Notice = { readonly id: number; readonly taskId?: number; readonly title?: string }
 export type SessionMode = "token" | "cookie"
 
 interface State {
   phase: Valimart.Phase
   origin?: string
-  originSource?: OriginSource
+  originSource?: Valimart.Status["originSource"]
   token?: string
   authMode?: SessionMode
   cookieName?: string

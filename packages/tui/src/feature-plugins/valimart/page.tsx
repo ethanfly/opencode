@@ -32,6 +32,7 @@ const PHASE_LABEL: Record<Phase, string> = {
 const ORIGIN_SOURCE_LABEL: Record<string, string> = {
   environment: "管理员环境变量",
   manual: "手动配置",
+  default: "公司默认网关",
   local: "本机默认网关",
   discovery: "组播签名发现",
 }
@@ -1649,13 +1650,20 @@ type UsageData =
       readonly byModel?: ReadonlyArray<UsageTotals>
       readonly allTime?: UsageTotals
     }
-  | { readonly state: "unavailable" }
+  | { readonly state: "unavailable"; readonly reason?: "unsupported" }
+
+// 账本用零初始化计数，是否收到上游回执由对应的请求次数决定。
+const usageValue = (totals: UsageTotals, key: string) => {
+  if ((key === "inputTokens" || key === "outputTokens") && String(totals.usageRequestCount) === "0") return "—"
+  if (key.startsWith("cache") && String(totals.cacheUsageRequestCount) === "0") return "—"
+  return formatNumber(totals[key])
+}
 
 const usageRows = (totals: UsageTotals | undefined): Array<{ label: string; value: string }> => {
   if (!totals) return []
   const pick = (keys: readonly string[], label: string) => {
     const key = keys.find((name) => totals[name] !== undefined)
-    return key ? { label, value: formatNumber(totals[key]) } : undefined
+    return key ? { label, value: usageValue(totals, key) } : undefined
   }
   return [
     pick(["requestCount"], "请求次数"),
@@ -1713,6 +1721,10 @@ function UsageSection(props: { context: Plugin.Context; store: ValimartStore }) 
     const current = data()
     return current?.state === "ready" ? current : undefined
   }
+  const unsupported = () => {
+    const current = data()
+    return current?.state === "unavailable" && current.reason === "unsupported"
+  }
 
   return (
     <box flexDirection="column" flexGrow={1} gap={1} padding={1}>
@@ -1728,8 +1740,13 @@ function UsageSection(props: { context: Plugin.Context; store: ValimartStore }) 
         <Spinner color={theme.text.muted}>正在读取模型用量…</Spinner>
       </Show>
       <Show when={failure()}>{(message) => <ErrorState message={message()} />}</Show>
-      <Show when={!loading() && data()?.state === "unavailable"}>
-        <EmptyState title="用量统计暂不可用" hint="网关未启用模型用量账本，或账本当前无法读取。" />
+      <Show when={!loading() && !failure() && data()?.state === "unavailable"}>
+        <Show
+          when={unsupported()}
+          fallback={<EmptyState title="用量统计暂不可用" hint="网关未启用模型用量账本，或账本当前无法读取。" />}
+        >
+          <EmptyState title="当前网关未提供员工用量接口" hint="请联系管理员升级网关或启用员工用量接口，完成后刷新。" />
+        </Show>
       </Show>
       <Show when={!loading() && ready()}>
         {(current) => (
@@ -1783,16 +1800,16 @@ function UsageSection(props: { context: Plugin.Context; store: ValimartStore }) 
                           {"　请求 "}
                           {formatNumber(row.requestCount)}
                           {"　输入 "}
-                          {formatNumber(row.inputTokens)}
+                          {usageValue(row, "inputTokens")}
                           {"　输出 "}
-                          {formatNumber(row.outputTokens)}
+                          {usageValue(row, "outputTokens")}
                         </span>
                       </text>
                     )}
                   </For>
                 </box>
               </Show>
-              <Show when={current().allTime}>
+              <Show when={current().allTime && range() !== "all"}>
                 <box
                   border
                   borderStyle="rounded"

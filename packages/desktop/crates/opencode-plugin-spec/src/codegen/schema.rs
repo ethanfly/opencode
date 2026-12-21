@@ -8,7 +8,8 @@ pub fn manifest(c: &Contract) -> Result<String, String> {
     let mut schema = object(c, &c.manifest.fields)?;
     let head = json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "title": format!("OpenCode plugin manifest (contract {})", c.contract),
+        // 生成器与已发布的插件清单使用同一品牌，避免重新生成时恢复旧标题。
+        "title": format!("Valimart Harness plugin manifest (contract {})", c.contract),
         "description": format!("{} Generated from crates/opencode-plugin-spec/contract.json.", c.manifest.doc),
     });
     if let (Value::Object(mut all), Value::Object(body)) = (head, schema.take()) {

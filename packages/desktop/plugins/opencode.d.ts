@@ -533,6 +533,7 @@ type BuiltinIconName =
     | "text-wrap"
     | "trash"
     | "unified"
+    | "valimart"
     | "warning"
     | "warning-bold"
     | "waveform"

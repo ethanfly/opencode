@@ -1,5 +1,6 @@
 /target
 /captures
+/valimart-gateway.local
 .DS_Store
 __pycache__/
 *.pyc

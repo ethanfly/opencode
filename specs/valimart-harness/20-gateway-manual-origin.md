@@ -4,17 +4,24 @@
 
 ## Rule
 
-Employees can always give the company gateway address by hand when local probe,
-`http://127.0.0.1:8790` and signed LAN discovery find nothing — and also when the
-local OpenCode server cannot answer the workbench status RPC yet.
+First launch automatically checks the configured company gateway. Employees can
+enter an address after a connection failure or explicitly edit it in settings.
 
 ## Resolution precedence
 
 1. Admin-fixed `VALIMART_GATEWAY_ORIGIN` / `HUILIMA_GATEWAY_ORIGIN` environment
    variable. The client does not override a fixed admin origin.
 2. Saved manual origin (`valimart.gateway-origin` server plugin storage).
-3. Local gateway `http://127.0.0.1:8790`.
-4. Signed Ed25519 multicast discovery when
+3. Deployment default from `VALIMART_DEFAULT_GATEWAY_ORIGIN`. The desktop build
+   embeds this value from the build environment or the untracked single-line
+   file `packages/desktop/valimart-gateway.local` and passes it to the local
+   service unless overridden at runtime. Keep private addresses outside Git.
+   Probe this origin anonymously. If unreachable, report degraded health,
+   keep the address for retry, and allow a verified manual override. Never
+   silently switch to a different host. An automatic probe does not persist a
+   manual choice. A retry of the unchanged default preserves its source.
+4. Without a deployment default, check the local gateway `http://127.0.0.1:8790`.
+5. Signed Ed25519 multicast discovery when
    `VALIMART_GATEWAY_DISCOVERY_PUBLIC_KEY_FILE` is set.
 
 ## Manual entry behaviour

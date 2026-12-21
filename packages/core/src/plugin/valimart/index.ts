@@ -268,32 +268,27 @@ export const Plugin = define({
       yield* publish()
     })
 
-    const probe = (origin: string) => probeGateway(origin).pipe(Effect.map((reachable) => ({ origin, reachable })))
-
     const resolveOrigin = Effect.fn("ValimartPlugin.resolveOrigin")(function* () {
       const configured = adminOrigin()
-      if (configured) {
-        const result = yield* probe(configured)
-        state.origin = result.origin
-        state.originSource = "environment"
-        state.gatewayHealth = result.reachable ? "unknown" : "degraded"
-        if (!result.reachable) state.lastError = "管理员配置的公司网关当前无法连接。"
-        return
-      }
-      const stored = yield* storage.get(ORIGIN_KEY)
+      const stored = configured ? undefined : yield* storage.get(ORIGIN_KEY)
       const manual = typeof stored === "string" ? normalizeOrigin(stored) : undefined
-      if (manual) {
-        const result = yield* probe(manual)
-        state.origin = result.origin
-        state.originSource = "manual"
-        state.gatewayHealth = result.reachable ? "unknown" : "degraded"
-        if (!result.reachable) {
-          state.lastError = "已保存的公司网关当前无法连接。请检查网络后重试，或重新填写网关地址。"
+      // 部署默认值只能补充空配置。连接失败后保留地址供重试，不悄悄切换到其他主机。
+      const target = configured ?? manual ?? normalizeOrigin(process.env.VALIMART_DEFAULT_GATEWAY_ORIGIN ?? "")
+      if (target) {
+        const reachable = yield* probeGateway(target)
+        state.origin = target
+        state.originSource = configured ? "environment" : manual ? "manual" : "default"
+        state.gatewayHealth = reachable ? "unknown" : "degraded"
+        if (!reachable) {
+          state.lastError = configured
+            ? "管理员配置的公司网关当前无法连接。"
+            : manual
+              ? "已保存的公司网关当前无法连接。请检查网络后重试，或重新填写网关地址。"
+              : "默认公司网关当前无法连接。请重试或填写其他网关地址。"
         }
         return
       }
-      const local = yield* probe(LOCAL_GATEWAY)
-      if (local.reachable) {
+      if (yield* probeGateway(LOCAL_GATEWAY)) {
         state.origin = LOCAL_GATEWAY
         state.originSource = "local"
         state.gatewayHealth = "unknown"
@@ -365,7 +360,7 @@ export const Plugin = define({
           readonly mode: SessionMode
           readonly cookieName?: string
         }
-      | { readonly ok: false; readonly message: string }
+      | { readonly ok: false; readonly message: string; readonly unreachable?: boolean }
 
     const loginWithToken = (origin: string, account: string, password: string) =>
       requestEffect(origin, "/desk/api/session", {
@@ -388,10 +383,10 @@ export const Plugin = define({
             mode: "token",
           }
         }),
-        Effect.catch((error) => Effect.succeed<LoginOutcome | "legacy">({ ok: false, message: errorMessage(error) })),
+        Effect.catch(() => Effect.succeed<LoginOutcome>({ ok: false, unreachable: true, message: "无法连接公司网关。" })),
       )
 
-    const loginWithCookie = (origin: string, account: string, password: string) =>
+    const loginWithCookie = (origin: string, account: string, password: string): Effect.Effect<LoginOutcome> =>
       Effect.gen(function* () {
         const reply = yield* requestEffect(origin, "/desk/login", {
           method: "POST",
@@ -405,7 +400,7 @@ export const Plugin = define({
         )
         if (reply.status === 401) return { ok: false as const, message: "账号或密码不正确。" }
         if (reply.status === 429) return { ok: false as const, message: "请稍后再试" }
-        if (reply.status === 0) return { ok: false as const, message: reply.error ?? "无法连接公司网关。" }
+        if (reply.status === 0) return { ok: false as const, unreachable: true, message: "无法连接公司网关。" }
         if (reply.status !== 303 && reply.status !== 302 && reply.status !== 301) {
           return { ok: false as const, message: replyResult(reply).message ?? `网关返回 ${reply.status}。` }
         }
@@ -431,7 +426,11 @@ export const Plugin = define({
         }
       })
 
-    const login = Effect.fn("ValimartPlugin.login")(function* (account: string, password: string) {
+    const login = Effect.fn("ValimartPlugin.login")(function* (account: string, password: string, expectedOrigin?: string) {
+      // 另一窗口可能已切换网关，必须在同一连接锁内核对表单确认的地址再发送凭据。
+      if (expectedOrigin !== undefined && expectedOrigin !== state.origin) {
+        return { ...snapshot(), lastError: "公司网关已变更，请确认地址后重新登录。" }
+      }
       if (!state.origin) {
         state.lastError = "请先连接公司网关。"
         yield* publish()
@@ -445,6 +444,8 @@ export const Plugin = define({
       const outcome = attempt === "legacy" ? yield* loginWithCookie(origin, account, password) : attempt
       if (!outcome.ok) {
         state.phase = "signed-out"
+        // 仅网络连接失败才允许登录页改址，密码错误仍留在当前网关。
+        state.gatewayHealth = outcome.unreachable ? "degraded" : "unknown"
         state.lastError = outcome.message
         yield* publish()
         return snapshot()
@@ -596,9 +597,9 @@ export const Plugin = define({
         Effect.gen(function* () {
           const reply = yield* request(`/desk/api/usage?range=${encodeURIComponent(range)}`)
           if (reply.status === 401) yield* dropSession()
-          // 4.0 网关没有员工用量接口：按“账本不可用”返回，工作台显示不可用状态而不是整页报错。
+          // 旧版网关只提供管理员报表。缺少员工接口与账本读取失败的处理方式不同。
           if (reply.status === 404 || reply.status === 405)
-            return { ok: true, status: 200, data: { state: "unavailable" } }
+            return { ok: true, status: 200, data: { state: "unavailable", reason: "unsupported" } }
           return replyResult(reply)
         }),
       )
@@ -628,7 +629,7 @@ export const Plugin = define({
         status: () => Effect.sync(snapshot),
         configure: (input) => connection.withPermit(configure(input.origin)),
         discover: () => connection.withPermit(discover()),
-        login: (input) => connection.withPermit(login(input.account, input.password)),
+        login: (input) => connection.withPermit(login(input.account, input.password, input.expectedOrigin)),
         logout: () => connection.withPermit(logout()),
         models: () =>
           Effect.gen(function* () {

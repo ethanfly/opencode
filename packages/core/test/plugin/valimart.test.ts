@@ -264,10 +264,53 @@ const startPlugin = Effect.gen(function* () {
   return rpc.client(Valimart.Definition)
 })
 
-it.live("verifies a manual gateway before changing the saved address or employee session", () =>
+const defaults = (origin: string) => ({
+  VALIMART_GATEWAY_ORIGIN: undefined,
+  HUILIMA_GATEWAY_ORIGIN: undefined,
+  VALIMART_DEFAULT_GATEWAY_ORIGIN: origin,
+})
+
+it.live("checks the deployment gateway without pinning it as a manual choice", () =>
+  withLegacyGateway((origin) =>
+    withEnv(defaults(origin + "/"), () =>
+      Effect.gen(function* () {
+        const client = yield* startPlugin
+        const status = yield* eventually(client.status({}), (value) => value.phase !== "discovering")
+        expect(status.phase).toBe("signed-out")
+        expect(status.originSource).toBe("default")
+        expect(status.gatewayOrigin).toBe(origin)
+        expect(status.gatewayHealth).not.toBe("degraded")
+        expect((yield* client.discover({})).originSource).toBe("default")
+        const storage = PluginHost.storage(yield* KV.Service, "test")
+        expect(yield* storage.get("valimart.gateway-origin")).toBeUndefined()
+      }),
+    ),
+  ),
+)
+
+it.live("keeps an unreachable deployment address for retry and accepts a verified replacement", () =>
   withGateway((origin) =>
+    withEnv(defaults("https://127.0.0.1:1"), () =>
+      Effect.gen(function* () {
+        const client = yield* startPlugin
+        const status = yield* eventually(client.status({}), (value) => value.phase !== "discovering")
+        expect(status.originSource).toBe("default")
+        expect(status.gatewayOrigin).toBe("https://127.0.0.1:1")
+        expect(status.gatewayHealth).toBe("degraded")
+        expect(status.lastError).toBeTruthy()
+        expect((yield* client.configure({ origin })).originSource).toBe("manual")
+        const next = yield* client.discover({})
+        expect(next.gatewayOrigin).toBe(origin)
+        expect(next.lastError).toBeUndefined()
+      }),
+    ),
+  ),
+)
+
+it.live("verifies a manual gateway before changing the saved address or employee session", () =>
+  withGateway((origin, gateway) =>
     withLegacyGateway((legacy) =>
-      withEnv({ VALIMART_GATEWAY_ORIGIN: undefined, HUILIMA_GATEWAY_ORIGIN: undefined }, () =>
+      withEnv(defaults(origin), () =>
         Effect.gen(function* () {
           const storage = PluginHost.storage(yield* KV.Service, "test")
           const key = "valimart.gateway-origin"
@@ -280,7 +323,12 @@ it.live("verifies a manual gateway before changing the saved address or employee
           expect(saved.gatewayOrigin).toBe(origin)
           expect(saved.lastError).toBeUndefined()
           expect(yield* storage.get(key)).toBe(origin)
-          const signedIn = yield* client.login({ account: "alice", password: "right-password" })
+          // 旧窗口仍显示之前的网关，不能把旧窗口的凭据发往刚切换的新地址。
+          const stale = yield* client.login({ account: "alice", password: "right-password", expectedOrigin: legacy })
+          expect(stale.lastError).toBeTruthy()
+          expect(gateway.issuedToken).toBeUndefined()
+          expect(yield* client.status({})).toEqual(saved)
+          const signedIn = yield* client.login({ account: "alice", password: "right-password", expectedOrigin: origin })
           expect(signedIn.phase).toBe("ready")
           const rechecked = yield* client.discover({})
           expect(rechecked.phase).toBe("ready")
@@ -1037,7 +1085,7 @@ it.live("keeps working against a deployed 4.0 gateway with cookie sessions", () 
           expect(gateway.taskActions).toHaveLength(1)
 
           const usage = yield* client.usage({ range: "30d" })
-          expect(usage).toEqual({ ok: true, status: 200, data: { state: "unavailable" } })
+          expect(usage).toEqual({ ok: true, status: 200, data: { state: "unavailable", reason: "unsupported" } })
           expect(gateway.originFailures).toBe(0)
 
           const signedOut = yield* client.logout({})

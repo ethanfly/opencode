@@ -220,6 +220,29 @@ pub(crate) fn eligible_for_onboarding(s: &App) -> bool {
         && crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s))
 }
 
+/// 新安装的首个窗口先显示连接状态，后台服务就绪后由插件切换到对应表单。
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn invite_employee(s: &mut App, tx: &mut Tx) {
+    if !s.window.fresh || !eligible_for_onboarding(s) || s.settings_open() {
+        return;
+    }
+    if !crate::storage::is_ready() {
+        let deliver = s.deliverer();
+        crate::storage::with_storage(move |_| deliver(Box::new(invite_employee)));
+        return;
+    }
+    if crate::storage::seed_deferred() || !matches!(*s.route, Route::Home | Route::Draft(_))
+        || s.tabs.iter().any(|tab| !tab.is_draft())
+    {
+        return;
+    }
+    // 插件可能晚于首帧加载，用共享 Store 交付一次邀请，避免启动时丢失命令。
+    if crate::plugin_host::stores::set("plugin.valimart", "gatewayInvite", "true".into()) {
+        crate::plugin_host::services::store::store_changed("valimart", "gatewayInvite");
+    }
+    crate::view::splash::reveal_now(s, tx);
+}
+
 /// Real-time harness windows exercise the same first-launch splash as native windows.
 pub(crate) fn eligible_for_splash(s: &App) -> bool {
     (!crate::headless() || crate::realtime()) && eligible_for_onboarding(s)
@@ -356,7 +379,10 @@ pub(crate) fn first_launch(s: &mut App, tx: &mut Tx) {
                     let server = crate::servers::runtime::active(s).clone();
                     crate::projects::home::add(s, &server, vec![dir.clone()], tx);
                     s.new_session_in(&dir, tx);
-                    if crate::auto_focus_composer(tx) {
+                    // 默认草稿异步创建时登录表单可能已经取得焦点，不能把后续按键转交给会话输入框。
+                    if s.plugins.dialog_open() {
+                        s.composer.focused = false;
+                    } else if crate::auto_focus_composer(tx) {
                         s.composer.focused = true;
                     }
                     crate::view::splash::onboarding_settled(s, tx);

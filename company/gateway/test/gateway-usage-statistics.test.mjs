@@ -122,6 +122,26 @@ test(
     assert.equal(employees.get(fixture.bob.employeeId).requestCount, 1);
     assert.equal(employees.get(fixture.bob.employeeId).inputTokens, 12);
 
+    // 员工接口必须按当前登录身份过滤，查询参数不能把它变成管理员报表。
+    const endpoint = "/desk/api/usage";
+    assert.equal((await fixture.request(endpoint)).status, 401);
+    for (const range of ["7d", "30d", "all"]) {
+      const response = await fixture.request(
+        endpoint + "?range=" + range + "&employee=" + fixture.bob.employeeId,
+        { headers: { cookie: alice } },
+      );
+      assert.equal(response.status, 200);
+      const personal = await response.json();
+      assert.equal(personal.state, "ready");
+      assert.equal(personal.range, range);
+      assert.equal(personal.totals.requestCount, 5);
+      assert.equal(personal.allTime.inputTokens, 50);
+      assert.equal(dayCounts(personal.byDay), 5);
+      assert.equal(dayCounts(personal.byModel), 5);
+      assert.equal("byEmployee" in personal, false);
+      assert.equal(JSON.stringify(personal).includes(fixture.bob.employeeId), false);
+    }
+
     const models = new Map(usage.byModel.map((row) => [`${row.model}\u0000${row.protocol}`, row]));
     assert.equal(models.get(`${USAGE_MODELS.json}\u0000chat-completions`).requestCount, 2);
     assert.equal(models.get(`${USAGE_MODELS.json}\u0000chat-completions`).inputTokens, 24);

@@ -96,6 +96,11 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     env.insert("OPENCODE_EXPERIMENTAL_ICON_DISCOVERY".into(), "true".into());
     env.insert("OPENCODE_EXPERIMENTAL_FILEWATCHER".into(), "true".into());
     env.insert("OPENCODE_CLIENT".into(), "desktop".into());
+    // 默认地址与管理员锁定地址分开传递，默认网关断开时员工仍可手动改址。
+    const GATEWAY: &str = include_str!(concat!(env!("OUT_DIR"), "/valimart-gateway"));
+    if !GATEWAY.is_empty() {
+        env.entry("VALIMART_DEFAULT_GATEWAY_ORIGIN".into()).or_insert_with(|| GATEWAY.into());
+    }
     // 源码启动的 Bun 缺少打包版的 --use-system-ca，需使用系统已信任的企业证书。
     if cfg!(debug_assertions) && env.contains_key("OPENCODE_DESKTOP_CLI_DEV") {
         env.entry("NODE_USE_SYSTEM_CA".into()).or_insert_with(|| "1".into());

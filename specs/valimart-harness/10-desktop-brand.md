@@ -27,6 +27,8 @@ sessions, CLI commands and plugin manifests keep working.
 - Web/PWA `<title>`, apple mobile web app title, manifest `name` /
   `short_name` and boot error heading read `Valimart Harness`.
 - The default theme is named `Valimart`.
+- The plugin icon catalog exposes the shared flower as `valimart`. Regenerating
+  the plugin manifest schema keeps its Valimart Harness title.
 
 ## i18n rule
 

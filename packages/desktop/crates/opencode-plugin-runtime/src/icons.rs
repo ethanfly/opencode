@@ -716,6 +716,8 @@ pub fn resolve(plugin: &str, name: &str) -> IconSource {
 pub fn panel_icon(name: &str) -> &'static Icon {
     use rune_theme_opencode::icons as ic;
     match name {
+        // 老版本保存的面板名带插件前缀，私有图标移除后也要显示同一朵花。
+        "valimart" => &opencode_ui::provider_mark::VALIMART,
         "globe" => &ic::GLOBE,
         // Desktop's `terminal` icon: the prompt in its box, as the terminal tabs draw it.
         "terminal" => &TERMINAL_ICON,

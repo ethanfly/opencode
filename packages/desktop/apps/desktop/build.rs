@@ -67,6 +67,20 @@ fn main() {
     let track_git_head = packaged || env("OPENCODE_RUNE_TRACK_GIT_HEAD").as_deref() == Some("1");
     let release_profile = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none();
     let wasm = env("CARGO_CFG_TARGET_ARCH").as_deref() == Some("wasm32");
+    if !wasm {
+        // 内部地址只随部署构建分发。写入构建目录，避免在 Cargo 的编译指令和日志中打印地址。
+        let local = manifest_path.join("../../valimart-gateway.local");
+        println!("cargo:rerun-if-env-changed=VALIMART_DEFAULT_GATEWAY_ORIGIN");
+        println!("cargo:rerun-if-changed={}", local.display());
+        let origin = env("VALIMART_DEFAULT_GATEWAY_ORIGIN").unwrap_or_else(|| {
+            match std::fs::read_to_string(local) {
+                Ok(value) => value,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(_) => panic!("Cannot read valimart-gateway.local"),
+            }
+        });
+        std::fs::write(out_path.join("valimart-gateway"), origin.trim()).expect("Cannot embed gateway default");
+    }
     #[cfg(feature = "embed-plugins")]
     let office = std::env::var_os("CARGO_FEATURE_OFFICE").is_some();
     let force_embed = env("OPENCODE_RUNE_EMBED_PLUGINS").as_deref() == Some("1");

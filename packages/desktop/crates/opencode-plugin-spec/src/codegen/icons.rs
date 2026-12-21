@@ -32,6 +32,6 @@ pub const BUILTIN_ICONS: &[&str] = &[
     "select-element", "selector", "server", "settings-gear", "share", "shield",
     "sidebar", "sidebar-active", "sliders", "speech-bubble", "split", "square-arrow-top-right",
     "status", "status-active", "stop", "task", "terminal", "terminal-active",
-    "text-wrap", "trash", "unified", "warning", "warning-bold", "waveform",
+    "text-wrap", "trash", "unified", "valimart", "warning", "warning-bold", "waveform",
     "window-analytics", "window-cursor", "workspace", "workspace-isolated", "workspace-new", "xmark-small",
 ];

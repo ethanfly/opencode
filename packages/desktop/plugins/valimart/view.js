@@ -39,7 +39,7 @@ const LABEL = Object.freeze({
     size: 12,
     weight: "medium",
     lineHeight: 16,
-    color: "text-weak",
+    color: "text-muted",
 })
 
 const BODY = Object.freeze({
@@ -55,7 +55,7 @@ const MUTED = Object.freeze({
     size: 12,
     weight: "regular",
     lineHeight: 18,
-    color: "text-weak",
+    color: "text-muted",
     wrap: true,
     w: "full",
 })
@@ -64,7 +64,7 @@ const MUTED_GROW = Object.freeze({
     size: 12,
     weight: "regular",
     lineHeight: 18,
-    color: "text-weak",
+    color: "text-muted",
     wrap: true,
     grow: 1,
 })
@@ -73,7 +73,7 @@ const MUTED_INLINE = Object.freeze({
     size: 12,
     weight: "regular",
     lineHeight: 18,
-    color: "text-weak",
+    color: "text-muted",
     wrap: true,
 })
 
@@ -119,7 +119,7 @@ function heading(title, description) {
                 size: 13,
                 weight: "regular",
                 lineHeight: 20,
-                color: "text-weak",
+                color: "text-muted",
                 wrap: true,
                 w: "full",
             }),
@@ -253,7 +253,7 @@ function metric(label, value, detail, icon) {
                 tabular: true,
             }),
             ...(detail
-                ? [ui.text(detail, { size: 11, weight: "regular", lineHeight: 16, color: "text-weaker", wrap: true })]
+                ? [ui.text(detail, { size: 12, weight: "regular", lineHeight: 18, color: "text-muted", wrap: true })]
                 : []),
         ],
     )
@@ -319,15 +319,9 @@ function renderHeader(env, compact) {
             }),
             ...badges,
         ]),
-        ui.text(I18n.T(compact ? "header.compactSubtitle" : "header.subtitle"), {
-            size: 12,
-            weight: "regular",
-            lineHeight: 18,
-            color: "text-weak",
-            wrap: true,
-            w: "full",
-        }),
     ]
+    // 完整设置页已含简介和内边距，只有独立侧栏需要补充说明。
+    if (compact && !employee) titleColumn.push(ui.text(I18n.T("header.compactSubtitle"), MUTED))
     if (employee) {
         titleColumn.push(
             ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
@@ -336,7 +330,7 @@ function renderHeader(env, compact) {
                     size: 12,
                     weight: "medium",
                     lineHeight: 18,
-                    color: "text-weak",
+                    color: "text-muted",
                     wrap: true,
                     grow: 1,
                 }),
@@ -376,8 +370,8 @@ function renderHeader(env, compact) {
             )
         }
     }
-    return ui.row({ w: "full", gap: compact ? 10 : 14, align: "center", wrap: true }, [
-        ui.icon("valimart", { key: "valimart-logo", size: compact ? 32 : 40, color: "accent" }),
+    return ui.row({ key: "valimart-heading", w: "full", gap: compact ? 10 : 14, align: "center", wrap: true }, [
+        ui.icon("valimart", { key: "valimart-logo", size: compact ? 32 : 36, shrink: false }),
         ui.col({ grow: 1, minW: 140, gap: 2 }, titleColumn),
         ui.row({ gap: 6, align: "center", wrap: true, shrink: true }, actionChildren),
     ])
@@ -385,7 +379,8 @@ function renderHeader(env, compact) {
 
 function renderTabs(env) {
     const { I18n, state, actions } = env
-    return ui.row({ w: "full", gap: 6, wrap: true }, [
+    // 登录后插入导航行，保留原网关表单的控件身份和焦点。
+    return ui.row({ key: "valimart-tabs", w: "full", gap: 6, wrap: true }, [
         ...TABS.map((tab) =>
             button(I18n.T(tab.label), {
                 key: `valimart-tab-${tab.id}`,
@@ -1247,17 +1242,26 @@ function sharedView(env) {
 }
 
 function usageTotals(env, totals, title, description) {
-    const { I18n, state, actions } = env
+    const { I18n } = env
     const rows = machine.usageRows(totals)
-    return section(title, description, [
-        ...(rows.length === 0
-            ? [ui.text(I18n.T("usage.noTotals"), MUTED)]
-            : [
-                  ui.row({ w: "full", gap: 10, wrap: true }, rows.map((row) =>
-                      metric(I18n.T(`usage.${row.label}`), row.value, null, "window-analytics"),
-                  )),
-              ]),
-    ])
+    if (!rows.length) return section(title, description, [ui.text(I18n.T("usage.noTotals"), MUTED)])
+    const primary = ["requestCount", "successCount", "failureCount", "cancelledCount"]
+    const counts = rows.filter((row) => primary.includes(row.label))
+    const details = rows.filter((row) => !primary.includes(row.label))
+    const fields = []
+    if (counts.length) fields.push(ui.row({ key: "usage-counts", w: "full", wrap: true, gap: 10 }, counts.map((row) =>
+        ui.col({ key: row.label, grow: 1, minW: 130, gap: 4, pad: 12, radius: 8, fill: "surface-2" }, [
+            ui.text(I18n.T("usage." + row.label), MUTED),
+            ui.text(row.value, { size: 22, weight: "semibold", lineHeight: 28, tabular: true, color: "text-strong", wrap: true }),
+        ]),
+    )))
+    if (details.length) fields.push(ui.row({ key: "usage-details", w: "full", wrap: true, gap: 12 }, details.map((row) =>
+        ui.col({ key: row.label, grow: 1, minW: 170, gap: 2 }, [
+            ui.text(I18n.T("usage." + row.label), MUTED),
+            ui.text(row.value, { size: 15, weight: "medium", lineHeight: 22, tabular: true, color: "text-base", wrap: true }),
+        ]),
+    )))
+    return section(title, description, fields)
 }
 
 function usageView(env) {
@@ -1268,7 +1272,7 @@ function usageView(env) {
         { id: "30d", label: I18n.T("usage.range30d"), key: "usage-range-30d" },
         { id: "all", label: I18n.T("usage.rangeAll"), key: "usage-range-all" },
     ]
-    const controls = ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
+    const controls = ui.row({ key: "usage-controls", w: "full", gap: 8, align: "center", wrap: true }, [
         ui.segmented({
             key: "valimart-usage-range",
             items: rangeItems,
@@ -1289,9 +1293,12 @@ function usageView(env) {
     }
     const data = machine.asObject(remote.data)
     if (data.state === "unavailable") {
+        // 老网关没有员工统计路由，不能将它误报成账本故障。
+        const reason = data.reason === "unsupported" ? "usage.unsupported" : "usage.unavailable"
         return ui.col({ w: "full", gap: 12 }, [
             controls,
-            calloutStyle("window-analytics", I18n.T("usage.unavailableTitle"), I18n.T("usage.unavailableBody"), "info", []),
+            degradedBanner(remote, () => actions.loadUsage(), I18n.T("action.retry")),
+            calloutStyle("window-analytics", I18n.T(reason + "Title"), I18n.T(reason + "Body"), "info", []),
         ])
     }
     const byModel = machine.asArray(data.byModel)
@@ -1349,7 +1356,7 @@ function usageView(env) {
             ]),
         )
     }
-    if (data.allTime) {
+    if (data.allTime && state.usageRange !== "all") {
         children.push(usageTotals(env, data.allTime, I18n.T("usage.allTimeTitle"), I18n.T("usage.allTimeDescription")))
     }
     return ui.col({ w: "full", gap: 14 }, children)
@@ -1385,7 +1392,7 @@ function extensionsView(env) {
         calloutStyle("extensions", I18n.T("extensions.title"), I18n.T("extensions.description"), "info", []),
         section(I18n.T("extensions.companyTitle"), I18n.T("extensions.companyDescription"), [
             ui.settingsList({ key: "valimart-extensions-company", title: I18n.T("extensions.companyListTitle") }, [
-                extensionRow(env, "valimart-open-workbench", "extensions.workbench.title", "extensions.workbench.description", signedIn ? "extensions.connected" : "extensions.signedOut", "workspace", "extensions.workbench.action", () => actions.openWorkbench("tasks"), false),
+                extensionRow(env, "valimart-open-workbench", "extensions.workbench.title", "extensions.workbench.description", signedIn ? "extensions.connected" : "extensions.signedOut", "valimart", "extensions.workbench.action", () => actions.openWorkbench("tasks"), false),
                 extensionRow(env, "valimart-open-admin", "extensions.admin.title", "extensions.admin.description", origin ? "extensions.available" : "extensions.unavailable", "arrow-up-right", "extensions.admin.action", () => actions.openAdmin(), !origin),
                 extensionRow(env, "valimart-open-share", "extensions.share.title", "extensions.share.description", "extensions.shared", "share", "extensions.share.action", () => actions.openWorkbench("share"), false),
             ]),
@@ -1435,16 +1442,15 @@ view.page = function (env, props, compact) {
         renderHeader(env, compact === true),
         ...(machine.signedIn(env.state.status) ? [renderTabs(env)] : []),
         ui.box({ w: "full", h: 1, fill: "border-weak" }),
-        content,
+        // 标签内容结构差异较大，隔离各页的输入焦点和滚动控件。
+        ui.col({ key: "valimart-content-" + env.state.tab, w: "full" }, [content]),
     ])
     if (compact === true) {
         return ui.col({ key: "valimart-panel-view", w: "full", grow: 1, minH: 0, scrollY: true }, [
             ui.col({ w: "full", px: 16, py: 16, gap: 16 }, [body]),
         ])
     }
-    return ui.col({ key: "valimart-settings-view", w: "full", align: "center" }, [
-        ui.col({ w: "full", maxW: 980, px: 24, py: 20, gap: 16 }, [body]),
-    ])
+    return ui.col({ key: "valimart-settings-view", w: "full", pb: 20 }, [body])
 }
 
 view.extensions = function (env) {

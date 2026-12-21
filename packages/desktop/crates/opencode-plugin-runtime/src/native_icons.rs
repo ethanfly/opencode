@@ -47,5 +47,9 @@ const ALL: [&Icon; 7] = [&ARROW_LEFT, &ARROW_RIGHT, &UNIFIED, &SPLIT, &EXPAND_LI
 
 /// The icon named `name`, if it is one of these.
 pub fn named(name: &str) -> Option<&'static Icon> {
+    // 设置、标题栏和插件内容共用应用花标，避免插件私有 SVG 遮住品牌图标。
+    if name == "valimart" {
+        return Some(&opencode_ui::provider_mark::VALIMART);
+    }
     ALL.iter().copied().find(|i| i.name == name)
 }

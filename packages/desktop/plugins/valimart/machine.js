@@ -2,6 +2,29 @@
 
 const machine = {}
 
+// 登录只在网关探测完成后展示输入框。后台刷新与登录提交共用同一组状态转换。
+machine.loginStep = (current, event) => {
+    switch (event.type) {
+        case "close": return { phase: "closed" }
+        case "open": return { phase: "checking" }
+        case "service": return { phase: "service" }
+        case "status": {
+            const next = event.status
+            if (!next || next.phase === "discovering") return { phase: "checking" }
+            const origin = next.gatewayOrigin || ""
+            if (!origin || next.gatewayHealth === "degraded") {
+                return { phase: next.originSource === "environment" ? "managed" : "address", origin }
+            }
+            if (current.phase === "credentials" && current.origin === origin) return current
+            return { phase: "credentials", origin }
+        }
+        case "edit": return current.message ? { phase: current.phase, origin: current.origin } : current
+        case "submit": return { phase: current.phase === "credentials" ? "authenticating" : "verifying", origin: current.origin }
+        case "fail": return { phase: event.field, origin: current.origin, message: event.message }
+        default: return current
+    }
+}
+
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
 
 machine.idle = () => ({ status: "idle" })
@@ -142,7 +165,13 @@ machine.usageRows = (totals) => {
     const rows = []
     for (const [keys, label] of picks) {
         const key = keys.find((candidate) => totals[candidate] !== undefined)
-        if (key !== undefined) rows.push({ label, value: machine.formatNumber(totals[key]) })
+        if (key === undefined) continue
+        // 账本只累加上游明确返回的用量，缺少回执时不能把数据库初始值当作实际消耗。
+        const tokens = label === "inputTokens" || label === "outputTokens"
+        const cache = label === "cacheRead" || label === "cacheWrite"
+        const unknown = (tokens && String(totals.usageRequestCount) === "0") ||
+            (cache && String(totals.cacheUsageRequestCount) === "0")
+        rows.push({ label, value: unknown ? "—" : machine.formatNumber(totals[key]) })
     }
     return rows
 }
