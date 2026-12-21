@@ -1,10 +1,10 @@
 //! Discovers the local OpenCode background service when `OPENCODE_SERVER_PASSWORD` is unset, where
 //! OpenCode's own clients look (`@opencode/client` `service-probe.ts`, Desktop's
-//! `background-service.ts`): the service's registration `<state>/opencode/service.json` (`url`,
+//! `background-service.ts`): the service's registration `<state>/valimart-harness/service.json` (`url`,
 //! `password`), with `<state>` = `XDG_STATE_HOME`, else `<home>/.local/state` on every platform
 //! and `<home>` = `USERPROFILE` on Windows; `service-local.json` there for Desktop's local channel
 //! (`OPENCODE_DESKTOP_SERVER_CHANNEL=local`). The CLI's own config (`hostname`, `port`,
-//! `password` in `OPENCODE_CONFIG_DIR`, else `<config>/opencode/service.json`) comes after, for a
+//! `password` in `OPENCODE_CONFIG_DIR`, else `<config>/valimart-harness/service.json`) comes after, for a
 //! service that hasn't registered. Packages can set `OPENCODE_RUNE_SERVICE_FILE` at build time to
 //! match a bundled CLI that uses a different filename for both registration and config.
 
@@ -60,6 +60,9 @@ pub fn parse_service_json(text: &str) -> Option<LocalService> {
     Some(LocalService { base: format!("http://{host}:{port}"), port, password })
 }
 
+// 与 CLI 的 PRODUCT_SLUG 共用目录约定，避免桌面一直等待旧目录中的注册文件。
+pub const SERVICE_DIR: &str = "valimart-harness";
+
 const SERVICE_FILE: &str = match option_env!("OPENCODE_RUNE_SERVICE_FILE") {
     Some(name) => name,
     None => "service.json",
@@ -67,7 +70,11 @@ const SERVICE_FILE: &str = match option_env!("OPENCODE_RUNE_SERVICE_FILE") {
 
 /// The registration written by the bundled CLI, unless Desktop explicitly uses the local channel.
 pub fn registration_filename(var: impl Fn(&str) -> Option<OsString>) -> &'static str {
-    if var("OPENCODE_DESKTOP_SERVER_CHANNEL").is_some_and(|c| c == "local") {
+    let local = var("OPENCODE_DESKTOP_SERVER_CHANNEL").map_or_else(
+        || cfg!(debug_assertions) && var("OPENCODE_DESKTOP_CLI_DEV").is_some_and(|dir| !dir.is_empty()),
+        |channel| channel == "local",
+    );
+    if local {
         return "service-local.json";
     }
     SERVICE_FILE
@@ -78,10 +85,11 @@ fn candidate_paths(var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
     let set = |k: &str| var(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = rune_core::dirs::home_from(&var);
     let xdg = |k: &str, fallback: &[&str]| set(k).or_else(|| Some(fallback.iter().fold(home.clone()?, |p, part| p.join(part))));
+    let name = registration_filename(&var);
     [
-        xdg("XDG_STATE_HOME", &[".local", "state"]).map(|d| d.join("opencode").join(registration_filename(&var))),
-        set("OPENCODE_CONFIG_DIR").map(|d| d.join(SERVICE_FILE)),
-        xdg("XDG_CONFIG_HOME", &[".config"]).map(|d| d.join("opencode").join(SERVICE_FILE)),
+        xdg("XDG_STATE_HOME", &[".local", "state"]).map(|d| d.join(SERVICE_DIR).join(name)),
+        set("OPENCODE_CONFIG_DIR").map(|d| d.join(name)),
+        xdg("XDG_CONFIG_HOME", &[".config"]).map(|d| d.join(SERVICE_DIR).join(name)),
     ]
     .into_iter()
     .flatten()
@@ -174,7 +182,7 @@ fn discover_with_service(default: &Server, explicit_env_url: bool, svc: Option<L
     if explicit_env_url {
         return (default.clone(), None);
     }
-    // Official Desktop resolves its own server from `<state>/opencode/service.json`
+    // Valimart Harness resolves its own server from `<state>/valimart-harness/service.json`
     // (`packages/desktop/src/main/service/background-service.ts:48-86,130-153`,
     // `packages/client/src/service-probe.ts:39-90`), never preferring an unauthenticated or 401
     // server on `:4096` ahead of a registered service that answers with its credentials.

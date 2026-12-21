@@ -58,7 +58,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const state = {
         status: null,
-        statusLoading: true,
+        statusRequest: "loading",
+        originError: null,
         tab: "overview",
         pending: null,
         error: null,
@@ -86,10 +87,17 @@ module.exports = plugin.defineWindow((ctx) => {
         editors,
         remotes: state.remotes,
         actions,
-        version: () => `${changed.Version()}|${I18n.Locale().id}`,
+        // 编辑器聚焦、光标和输入法变化不会触发 Changed，缓存必须跟随原生编辑器版本。
+        version: (...fields) => [changed.Version(), I18n.Locale().id, ...fields.map((field) => field.Version())].join("|"),
     }
 
-    for (const key of ["origin", "account", "account,", "memoryQuery", "memoryNote", "bindingAccount", "bindingPassword"]) {
+    function pageVersion() {
+        if (state.tab === "overview") return env.version(editors.origin)
+        if (state.tab === "memory") return env.version(editors.memoryQuery, editors.memoryNote)
+        return env.version()
+    }
+
+    for (const key of ["account", "password", "memoryQuery", "memoryNote", "bindingAccount", "bindingPassword"]) {
         editors[key].Changed.Connect(() => {
             changed.Fire()
         })
@@ -99,6 +107,10 @@ module.exports = plugin.defineWindow((ctx) => {
             changed.Fire()
         })
     }
+    editors.origin.Changed.Connect(() => {
+        state.originError = null
+        fire()
+    })
     editors.origin.Submitted.Connect(() => {
         void actions.configure()
     })
@@ -188,15 +200,21 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function syncStatus(next, quiet) {
         const previous = state.status
-        state.status = next || null
-        state.statusLoading = false
-        if (next && typeof next.lastError === "string" && next.lastError) {
+        if (!next || typeof next.phase !== "string") {
+            state.statusRequest = "unavailable"
+            fire()
+            return
+        }
+        state.status = next
+        state.statusRequest = "ready"
+        if (typeof next.lastError === "string" && next.lastError) {
             state.error = next.lastError
             if (!quiet) toastError("toast.gatewayError", next.lastError)
         } else {
             state.error = null
         }
-        if (next && next.gatewayOrigin && !editors.origin.Focused() && editors.origin.Text().trim() === "") {
+        // 后台状态可能晚于输入到达，只同步未改动的地址，保留手填草稿。
+        if (state.pending !== "configure" && next.gatewayOrigin && !editors.origin.Focused() && editors.origin.Text() === (previous?.gatewayOrigin || "")) {
             editors.origin.SetText(next.gatewayOrigin)
         }
         if (!machine.signedIn(next)) {
@@ -211,17 +229,15 @@ module.exports = plugin.defineWindow((ctx) => {
     actions.refreshStatus = async (quiet) => {
         if (disposed) return
         const sequence = ++statusSeq
-        state.statusLoading = true
+        state.statusRequest = "loading"
         fire()
         try {
             const next = await rpc("status", {})
             if (disposed || sequence !== statusSeq) return
             syncStatus(next, quiet === true)
-        } catch (error) {
+        } catch {
             if (disposed || sequence !== statusSeq) return
-            state.statusLoading = false
-            state.error = machine.errorMessage(error, I18n.T("error.status"))
-            if (quiet !== true) toastError("toast.gatewayError", state.error)
+            state.statusRequest = "unavailable"
             fire()
         }
     }
@@ -234,6 +250,10 @@ module.exports = plugin.defineWindow((ctx) => {
         try {
             return await run()
         } catch (error) {
+            if (label === "configure" || label === "discover") {
+                state.statusRequest = "unavailable"
+                return
+            }
             const message = machine.errorMessage(error, I18n.T("error.request"))
             state.error = message
             toastError("toast.operationFailed", message)
@@ -245,24 +265,38 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     actions.configure = async () => {
+        if (disposed || state.pending || state.status?.originSource === "environment") return
         const origin = editors.origin.Text().trim()
         if (!origin) {
             Toast.Error(I18n.T("toast.originRequired"), I18n.T("placeholder.gatewayOrigin"))
             return
         }
         await runPending("configure", async () => {
+            state.originError = null
             const next = await rpc("configure", { origin }, 15)
+            if (disposed) return
+            if (!next?.gatewayOrigin || next.lastError || next.originSource !== "manual") {
+                // 验证失败只属于本次输入，不能写进当前网关的状态。
+                if (editors.origin.Text().trim() === origin) {
+                    state.originError = next?.lastError || I18n.T("toast.saveFailed")
+                }
+                if (!state.status || state.statusRequest === "unavailable") void actions.refreshStatus(true)
+                return
+            }
             statusSeq += 1
-            syncStatus(next, false)
-            if (next && !next.lastError) toastSuccess("toast.originSaved")
+            syncStatus(next, true)
+            if (editors.origin.Text().trim() !== origin) return
+            editors.origin.SetText(next.gatewayOrigin)
+            toastSuccess("toast.originSaved")
         })
     }
 
     actions.discover = async () => {
         await runPending("discover", async () => {
+            state.originError = null
             const next = await rpc("discover", {}, 15)
             statusSeq += 1
-            syncStatus(next, false)
+            syncStatus(next, true)
             if (next && !next.lastError) toastSuccess("toast.discoverDone")
         })
     }
@@ -275,7 +309,13 @@ module.exports = plugin.defineWindow((ctx) => {
         Dialog.Open("login", {})
     }
 
-    actions.openLogin = openLoginDialog
+    actions.openLogin = () => {
+        if (!state.status?.gatewayOrigin || state.statusRequest === "unavailable") {
+            actions.openWorkbench("overview")
+            return
+        }
+        openLoginDialog()
+    }
 
     actions.closeLogin = () => {
         editors.account.SetText("")
@@ -307,7 +347,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 const signedIn = machine.signedIn(next) && next && next.employee
                 if (!signedIn) {
                     state.status = next || state.status
-                    state.statusLoading = false
+                    state.statusRequest = "ready"
                     state.loginError = next && next.lastError ? next.lastError : I18n.T("login.failed")
                     fire()
                     return
@@ -759,7 +799,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (payload.data && typeof payload.data === "object" && payload.data.output !== undefined) {
             return payload.data.output
         }
-        if (payload.data && typeof payload.data === "object" && payload.data.items !== undefined) {
+        if (payload.data && typeof payload.data === "object" && (payload.data.items !== undefined || payload.data.phase !== undefined)) {
             return payload.data
         }
         return payload
@@ -787,8 +827,16 @@ module.exports = plugin.defineWindow((ctx) => {
     if (Server.Connected != null) {
         Server.Connected.Connect((connected) => {
             if (connected) void actions.refreshStatus(true)
+            else {
+                statusSeq += 1
+                state.statusRequest = "unavailable"
+                fire()
+            }
         })
     }
+    Server.OnEvent("plugin.updated").Connect(() => {
+        if (state.statusRequest === "unavailable") void actions.refreshStatus(true)
+    })
     I18n.Changed.Connect(() => {
         fire()
     })
@@ -822,10 +870,10 @@ module.exports = plugin.defineWindow((ctx) => {
         id: "status",
         show() {
             const status = state.status
-            if (!status && state.statusLoading) {
+            if (!status && state.statusRequest === "loading") {
                 return { label: I18n.T("titlebar.connecting"), title: I18n.T("titlebar.connecting"), icon: "valimart", busy: true }
             }
-            if (!status) {
+            if (!status?.gatewayOrigin || state.statusRequest === "unavailable") {
                 return { label: I18n.T("titlebar.gateway"), title: I18n.T("titlebar.gatewayTitle"), icon: "valimart" }
             }
             if (machine.signedIn(status) && status.employee) {
@@ -855,14 +903,13 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (renderView) =>
             renderView.Memo("valimart-sidebar-entry", env.version(), () => {
                 const status = state.status
-                const phase = machine.statusPhase(status)
-                const signedIn = machine.signedIn(status)
+                const phase = state.statusRequest === "unavailable" ? "unavailable" : machine.statusPhase(status)
                 const noticeCount = status ? machine.integer(status.noticeCount, 0) : 0
                 const indicatorColor = !status
                     ? "icon-weaker"
                     : phase === "ready"
                       ? "status-success"
-                      : phase === "degraded" || phase === "needs-origin"
+                      : phase === "degraded" || phase === "needs-origin" || phase === "unavailable"
                         ? "status-warning"
                         : "icon-weaker"
                 return ui.row(
@@ -920,7 +967,7 @@ module.exports = plugin.defineWindow((ctx) => {
             cached: true,
         },
         render: (renderView) =>
-            renderView.Memo("valimart-panel", env.version(), () => getView().page(env, {}, true)),
+            renderView.Memo("valimart-panel", pageVersion(), () => getView().page(env, {}, true)),
     })
 
     ctx.AddSettingsPage({
@@ -935,7 +982,7 @@ module.exports = plugin.defineWindow((ctx) => {
             { id: "valimart-tasks", title: I18n.T("settings.entryTasks"), description: I18n.T("settings.entryTasksDescription"), keywords: "valimart zentao tasks work hours" },
         ],
         render: (renderView) =>
-            renderView.Memo("valimart-settings", env.version(), () => getView().page(env, {}, false)),
+            renderView.Memo("valimart-settings", pageVersion(), () => getView().page(env, {}, false)),
     })
 
     ctx.AddSettingsPage({
@@ -961,7 +1008,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("login.title"),
         size: "normal",
         render: (renderView) =>
-            renderView.Memo("valimart-login-dialog", env.version(), () => getDialogs().login(env)),
+            renderView.Memo("valimart-login-dialog", env.version(editors.account, editors.password), () => getDialogs().login(env)),
         onDismiss: cleanupLoginDismiss,
     })
 
@@ -970,7 +1017,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("tasks.form.fallbackTitle"),
         size: "tall",
         render: (renderView) =>
-            renderView.Memo("valimart-task-dialog", env.version(), () => getDialogs().taskAction(env)),
+            renderView.Memo("valimart-task-dialog", env.version(...editors.taskFields), () => getDialogs().taskAction(env)),
         onDismiss: cleanupTaskDialogDismiss,
     })
 
@@ -979,7 +1026,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("tasks.bindDialogTitle"),
         size: "normal",
         render: (renderView) =>
-            renderView.Memo("valimart-bind-dialog", env.version(), () => getDialogs().taskBind(env)),
+            renderView.Memo("valimart-bind-dialog", env.version(editors.bindingAccount, editors.bindingPassword), () => getDialogs().taskBind(env)),
         onDismiss: cleanupBindingDismiss,
     })
 

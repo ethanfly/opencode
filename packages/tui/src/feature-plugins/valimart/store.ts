@@ -55,19 +55,45 @@ export function createValimartStore(context: Plugin.Context) {
     }
   }
 
+  let refreshing = false
+  let requested = false
   const refresh = async () => {
-    const next = await run("刷新公司网关状态", () => rpc.status({}))
-    if (next) setStatus(next)
+    if (refreshing) {
+      requested = true
+      return
+    }
+    refreshing = true
+    const previous = status()
+    try {
+      const next = await rpc.status({})
+      if (status() === previous) {
+        setStatus(next)
+        setError(undefined)
+      }
+    } catch {
+      if (status() === previous) setError("暂时无法连接工作台服务。请按 r 重试，或按 g 填写网关地址。")
+    } finally {
+      refreshing = false
+      if (requested) {
+        requested = false
+        if (!status() || error()) void refresh()
+      }
+    }
   }
 
   const unsubscribers = [
     rpc.events.on("changed", (event) => {
+      if (!status()) setError(undefined)
       setStatus(event.data)
     }),
     rpc.events.on("notices", (event) => {
       setNotices(event.data.items)
     }),
     context.data.on("server.connected", () => void refresh()),
+    // 冷启动时状态请求可能早于 RPC 注册，插件加载完成后再读取一次。
+    context.data.on("plugin.updated", () => {
+      if (!status()) void refresh()
+    }),
   ]
 
   void refresh()
@@ -87,6 +113,7 @@ export function createValimartStore(context: Plugin.Context) {
   return {
     store,
     dispose: () => {
+      requested = false
       for (const unsubscribe of unsubscribers) unsubscribe()
     },
   }

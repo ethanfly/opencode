@@ -147,15 +147,15 @@ export function normalizeOrigin(input: string): string | undefined {
   const trimmed = input.trim()
   if (!trimmed) return
   const withProtocol = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+  // URL 会折叠父路径并丢弃空查询串、片段等标记，先检查原始地址只包含源。
+  if (!/^https?:\/\/[^\s\\/?#@]+\/?$/i.test(withProtocol)) return
   let url: URL
   try {
     url = new URL(withProtocol)
   } catch {
     return
   }
-  if (!["http:", "https:"].includes(url.protocol)) return
-  if (url.username || url.password || url.search || url.hash) return
-  if (url.pathname !== "/" && url.pathname !== "") return
+  if (!url.hostname || url.port === "0") return
   return url.origin
 }
 
@@ -266,11 +266,12 @@ export function decodeNoticeList(value: unknown) {
 export function probeGateway(origin: string) {
   return Effect.gen(function* () {
     const current = yield* requestEffect(origin, "/desk/api/session", { timeoutMs: 3_000 })
-    if (current.status === 200 || current.status === 204 || current.status === 401) return true
+    if (current.status === 200) return decodeSessionInfo(current.body) !== undefined
+    if (current.status === 204 || current.status === 401) return true
     if (current.status !== 404 && current.status !== 405) return false
     // 4.0 网关没有 /desk/api/session；/desk/session 在两代网关都存在，仅用于确认网关可达。
     const legacy = yield* requestEffect(origin, "/desk/session", { timeoutMs: 3_000 })
-    return legacy.status === 200 || legacy.status === 204 || legacy.status === 401
+    return legacy.status === 204 || legacy.status === 401
   }).pipe(Effect.catch(() => Effect.succeed(false)))
 }
 

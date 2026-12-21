@@ -96,6 +96,10 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     env.insert("OPENCODE_EXPERIMENTAL_ICON_DISCOVERY".into(), "true".into());
     env.insert("OPENCODE_EXPERIMENTAL_FILEWATCHER".into(), "true".into());
     env.insert("OPENCODE_CLIENT".into(), "desktop".into());
+    // 源码启动的 Bun 缺少打包版的 --use-system-ca，需使用系统已信任的企业证书。
+    if cfg!(debug_assertions) && env.contains_key("OPENCODE_DESKTOP_CLI_DEV") {
+        env.entry("NODE_USE_SYSTEM_CA".into()).or_insert_with(|| "1".into());
+    }
 
     if isolated && let Some(data) = super::host::data_dir() {
         env.insert("XDG_STATE_HOME".into(), data.to_string_lossy().into_owned());
@@ -149,7 +153,7 @@ fn apply_loopback_no_proxy(env: &mut BTreeMap<String, String>) {
 }
 
 /// Resolves the CLI's config directory (`packages/desktop/src/main/service/service-options.ts:50-52`,
-/// `opencode#70010`): `OPENCODE_CONFIG_DIR`, else `<XDG_CONFIG_HOME || <home>/.config>/opencode`.
+/// `opencode#70010`): `OPENCODE_CONFIG_DIR`, else `<XDG_CONFIG_HOME || <home>/.config>/valimart-harness`.
 fn config_dir_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     if let Some(custom) = var("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(custom));
@@ -158,7 +162,7 @@ fn config_dir_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| rune::dirs::home_from(&var).map(|home| home.join(".config")))?;
-    Some(base.join("opencode"))
+    Some(base.join(opencode_kit::local_service::SERVICE_DIR))
 }
 
 #[derive(serde::Deserialize)]

@@ -128,14 +128,14 @@ function heading(title, description) {
     return ui.col({ w: "full", gap: 4 }, children)
 }
 
-function section(title, description, children) {
-    return ui.col(CARD, [
+function section(title, description, children, key) {
+    return ui.col(key ? { ...CARD, key } : CARD, [
         heading(title, description),
         ...children,
     ])
 }
 
-function calloutStyle(icon, title, description, family, actions) {
+function calloutStyle(icon, title, description, family, actions, key) {
     const children = [
         ui.row({ w: "full", gap: 10, align: "start" }, [
             ui.icon(icon, { size: 18, color: family === "info" ? "status-info" : family === "warning" ? "status-warning" : "status-danger" }),
@@ -150,6 +150,7 @@ function calloutStyle(icon, title, description, family, actions) {
     }
     return ui.col(
         {
+            ...(key ? { key } : {}),
             w: "full",
             fill: family === "info" ? "status-info-bg" : family === "warning" ? "status-warning-bg" : "status-danger-bg",
             border: "border-weak",
@@ -280,7 +281,7 @@ function phaseLabel(I18n, phase) {
 
 function phaseTone(phase) {
     if (phase === "ready") return "success"
-    if (phase === "degraded" || phase === "needs-origin") return "warning"
+    if (phase === "degraded" || phase === "needs-origin" || phase === "unavailable") return "warning"
     return undefined
 }
 
@@ -291,14 +292,14 @@ function healthLabel(I18n, health) {
 function renderHeader(env, compact) {
     const { I18n, state, actions } = env
     const status = state.status
-    const phase = machine.statusPhase(status)
+    const phase = state.statusRequest === "unavailable" ? "unavailable" : machine.statusPhase(status)
     const employee = status && status.employee
     const badges = []
-    const phaseProps = { key: "valimart-phase", text: phaseLabel(I18n, phase), icon: "circle-check" }
+    const phaseProps = { key: "valimart-phase", text: phaseLabel(I18n, phase), icon: phase === "ready" ? "circle-check" : "globe" }
     const tone = phaseTone(phase)
     if (tone !== undefined) phaseProps.tone = tone
     badges.push(pill(phaseProps.text, phaseProps))
-    if (status && status.gatewayHealth) {
+    if (phase !== "unavailable" && status?.gatewayHealth && status.gatewayHealth !== "unknown") {
         const healthProps = {
             key: "valimart-health",
             icon: status.gatewayHealth === "ready" ? "circle-check" : "warning",
@@ -347,11 +348,12 @@ function renderHeader(env, compact) {
             key: "valimart-refresh",
             icon: "refresh",
             variant: "ghost",
-            loading: state.statusLoading,
-            onPress: () => actions.refreshStatus(),
+            loading: state.statusRequest === "loading",
+            disabled: !!state.pending,
+            onPress: () => actions.refreshStatus(true),
         }),
     ]
-    if (!compact) {
+    if (!compact && status?.gatewayOrigin && phase !== "unavailable" && phase !== "discovering") {
         if (machine.signedIn(status)) {
             actionChildren.push(
                 button(I18n.T("action.logout"), {
@@ -363,7 +365,7 @@ function renderHeader(env, compact) {
                     onPress: () => actions.logout(),
                 }),
             )
-        } else {
+        } else if (status.gatewayHealth !== "degraded" && state.tab !== "overview") {
             actionChildren.push(
                 button(I18n.T("action.login"), {
                     key: "valimart-login",
@@ -375,18 +377,7 @@ function renderHeader(env, compact) {
         }
     }
     return ui.row({ w: "full", gap: compact ? 10 : 14, align: "center", wrap: true }, [
-        ui.image(
-            {
-                key: "valimart-logo",
-                src: "icons/valimart-petal.svg",
-                w: compact ? 36 : 46,
-                h: compact ? 36 : 46,
-                fit: "contain",
-                radius: 10,
-                preview: true,
-            },
-            [ui.icon("valimart", { size: compact ? 22 : 28, color: "accent" })],
-        ),
+        ui.icon("valimart", { key: "valimart-logo", size: compact ? 32 : 40, color: "accent" }),
         ui.col({ grow: 1, minW: 140, gap: 2 }, titleColumn),
         ui.row({ gap: 6, align: "center", wrap: true, shrink: true }, actionChildren),
     ])
@@ -407,18 +398,15 @@ function renderTabs(env) {
     ])
 }
 
-function overviewView(env) {
-    const { I18n, state, actions, editors } = env
+function overviewView(env, compact) {
+    const { I18n, state, actions } = env
     const status = state.status
-    if (!status) {
-        return state.statusLoading
-            ? spinner(I18n.T("loading.status"))
-            : emptyState("globe", I18n.T("status.unavailableTitle"), I18n.T("status.unavailableBody"), button(I18n.T("action.retry"), { key: "status-retry", icon: "refresh", onPress: () => actions.refreshStatus() }))
+    const children = [gatewaySection(env)]
+    if (!status?.gatewayOrigin || state.statusRequest === "unavailable" || status.phase === "discovering") {
+        return ui.col({ key: "valimart-overview", w: "full", gap: 14 }, children)
     }
 
-    const phase = machine.statusPhase(status)
     const employee = status.employee
-    const children = []
 
     if (employee) {
         const scopes = machine.asArray(employee.writableScopes)
@@ -429,85 +417,29 @@ function overviewView(env) {
                     metric(I18n.T("overview.scopes"), scopes.length ? String(scopes.length) : "0", scopes.length ? scopes.join(" · ") : I18n.T("overview.noWriteScope"), "lock"),
                     metric(I18n.T("overview.expires"), machine.formatTime(I18n, status.expiresAt), I18n.T("overview.expiresHint"), "clock"),
                 ]),
-            ]),
+            ], "valimart-employee"),
         )
-    } else if (phase === "needs-origin") {
-        children.push(
-            calloutStyle("server", I18n.T("overview.configureTitle"), I18n.T("overview.configureBody"), "warning", [
-                button(I18n.T("action.configure"), { key: "overview-configure", variant: "primary", onPress: () => editors.origin.Focus() }),
-                button(I18n.T("action.discover"), { key: "overview-discover", icon: "globe", onPress: () => actions.discover() }),
-            ]),
-        )
-    } else {
+    } else if (status.gatewayHealth !== "degraded") {
         children.push(
             calloutStyle("lock", I18n.T("overview.signedOutTitle"), I18n.T("overview.signedOutBody"), "info", [
-                button(I18n.T("action.login"), { key: "overview-login", icon: "lock", variant: "primary", onPress: () => actions.openLogin() }),
-            ]),
+                button(I18n.T("action.login"), { key: "overview-login", icon: "lock", variant: "primary", disabled: !!state.pending, onPress: () => actions.openLogin() }),
+            ], "valimart-sign-in"),
         )
     }
 
+    if (!machine.signedIn(status)) return ui.col({ key: "valimart-overview", w: "full", gap: 14 }, children)
     children.push(
-        ui.row({ w: "full", gap: 12, wrap: true }, [
+        ui.row({ key: "valimart-metrics", w: "full", gap: 12, wrap: true }, [
             metric(I18n.T("overview.models"), machine.formatNumber(status.modelCount || 0), status.defaultModel ? I18n.T("overview.defaultModel", { model: status.defaultModel }) : I18n.T("overview.noDefaultModel"), "models"),
             metric(I18n.T("overview.notices"), machine.formatNumber(status.noticeCount || 0), I18n.T("overview.noticesHint"), "notifications"),
             metric(I18n.T("overview.gateway"), healthLabel(I18n, status.gatewayHealth || "unknown"), status.gatewayOrigin || I18n.T("overview.originMissing"), "server"),
         ]),
     )
 
-    if (status.lastError || state.error) {
+    if (state.error && state.error !== status.lastError) children.push(errorBlock(state.error))
+    if (compact) {
         children.push(
-            calloutStyle("warning", I18n.T("overview.lastErrorTitle"), status.lastError || state.error, "danger", [
-                button(I18n.T("action.retry"), { key: "overview-error-retry", icon: "refresh", onPress: () => actions.refreshStatus() }),
-            ]),
-        )
-    }
-
-    const originEditor = editors.origin
-    children.push(
-        section(I18n.T("overview.connectionTitle"), I18n.T("overview.connectionDescription"), [
-            ui.col({ w: "full", gap: 6 }, [
-                ui.text(I18n.T("field.gatewayOrigin"), LABEL),
-                ui.col({ w: "full", gap: 8 }, [
-                    ui.field({
-                        key: "valimart-origin",
-                        editor: originEditor,
-                        w: "full",
-                        size: "large",
-                        dir: "ltr",
-                        placeholder: I18n.T("placeholder.gatewayOrigin"),
-                        onSubmit: () => actions.configure(),
-                    }),
-                    ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
-                        button(I18n.T("action.saveGateway"), {
-                            key: "valimart-save-origin",
-                            variant: "primary",
-                            disabled: state.pending === "configure" || originEditor.Text().trim() === "",
-                            loading: state.pending === "configure",
-                            onPress: () => actions.configure(),
-                        }),
-                        button(I18n.T("action.discover"), {
-                            key: "valimart-discover",
-                            icon: "globe",
-                            disabled: state.pending === "discover",
-                            loading: state.pending === "discover",
-                            onPress: () => actions.discover(),
-                        }),
-                        button(I18n.T("action.clearOrigin"), {
-                            key: "valimart-clear-origin",
-                            variant: "ghost",
-                            onPress: () => originEditor.SetText(""),
-                        }),
-                    ]),
-                ]),
-            ]),
-            valueRow(I18n.T("overview.originSource"), status.originSource ? I18n.T(`origin.${status.originSource}`) : I18n.T("origin.unknown")),
-            valueRow(I18n.T("overview.origin"), status.gatewayOrigin || I18n.T("overview.originMissing"), true),
-        ]),
-    )
-
-    if (machine.signedIn(status)) {
-        children.push(
-            ui.row({ w: "full", gap: 8, justify: "end", align: "center" }, [
+            ui.row({ key: "valimart-account-actions", w: "full", gap: 8, justify: "end", align: "center" }, [
                 button(I18n.T("action.logout"), {
                     key: "overview-logout",
                     icon: "arrow-up-right",
@@ -519,7 +451,74 @@ function overviewView(env) {
             ]),
         )
     }
-    return ui.col({ w: "full", gap: 14 }, children)
+    return ui.col({ key: "valimart-overview", w: "full", gap: 14 }, children)
+}
+
+function gatewaySection(env) {
+    const { I18n, state, actions, editors } = env
+    const status = state.status
+    const fixed = status?.originSource === "environment"
+    const offline = state.statusRequest === "unavailable"
+    const editor = editors.origin
+    const empty = editor.Text().trim() === ""
+    const buttons = []
+    const fields = []
+    if (!fixed) {
+        // 校验提示会在输入框与按钮之间插入，固定各行标识以免 Rune 复用错误的控件。
+        fields.push(ui.col({ key: "valimart-address", w: "full", gap: 6 }, [
+            ui.text(I18n.T("field.gatewayOrigin"), LABEL),
+            ui.field({
+                key: "valimart-origin",
+                editor,
+                label: I18n.T("field.gatewayOrigin"),
+                invalid: !!state.originError,
+                w: "full",
+                size: "large",
+                dir: "ltr",
+                placeholder: I18n.T("placeholder.gatewayOrigin"),
+            }),
+        ]))
+        buttons.push(button(I18n.T("action.saveGateway"), {
+            key: "valimart-save-origin",
+            variant: "primary",
+            disabled: !!state.pending || empty,
+            loading: state.pending === "configure",
+            onPress: () => actions.configure(),
+        }))
+    }
+    buttons.push(button(I18n.T(offline || status?.gatewayOrigin ? "action.retry" : "action.discover"), {
+        key: "valimart-discover",
+        icon: offline || status?.gatewayOrigin ? "refresh" : "globe",
+        disabled: !!state.pending || state.statusRequest === "loading",
+        loading: state.pending === "discover",
+        onPress: () => offline ? actions.refreshStatus(true) : actions.discover(),
+    }))
+    if (!fixed) {
+        buttons.push(button(I18n.T("action.clearOrigin"), {
+            key: "valimart-clear-origin",
+            variant: "ghost",
+            disabled: !!state.pending || empty,
+            onPress: () => {
+                editor.SetText("")
+                editor.Focus()
+            },
+        }))
+    }
+    const error = offline ? I18n.T("status.unavailableBody") : state.originError || status?.lastError
+    if (error) {
+        fields.push(ui.row({ key: "valimart-origin-error", w: "full", gap: 8, align: "start" }, [
+            ui.icon("warning", { size: 16, color: "status-warning" }),
+            ui.text(error, MUTED_GROW),
+        ]))
+    }
+    fields.push(ui.row({ key: "valimart-origin-actions", w: "full", gap: 8, align: "center", wrap: true }, buttons))
+    if (status?.gatewayOrigin) {
+        fields.push(ui.col({ key: "valimart-current-origin", w: "full", gap: 8 }, [
+            valueRow(I18n.T("overview.origin"), status.gatewayOrigin, true),
+            valueRow(I18n.T("overview.originSource"), I18n.T(`origin.${status.originSource || "unknown"}`)),
+        ]))
+    }
+    return section(I18n.T("overview.connectionTitle"), I18n.T(fixed ? "overview.managed" : "overview.connectionDescription"), fields, "valimart-gateway")
 }
 
 function modelsView(env) {
@@ -660,7 +659,6 @@ function memoryView(env) {
                     placeholder: I18n.T("placeholder.memoryQuery"),
                     icon: "magnifying-glass",
                     clearable: editors.memoryQuery.Text().length > 0,
-                    onSubmit: () => actions.loadMemory(editors.memoryQuery.Text()),
                 }),
             ]),
             button(I18n.T("action.search"), {
@@ -1400,7 +1398,7 @@ function extensionsView(env) {
     ])
 }
 
-view.renderContent = function (env) {
+view.renderContent = function (env, compact) {
     switch (env.state.tab) {
         case "models":
             return modelsView(env)
@@ -1416,12 +1414,12 @@ view.renderContent = function (env) {
             return usageView(env)
         case "overview":
         default:
-            return overviewView(env)
+            return overviewView(env, compact)
     }
 }
 
 view.page = function (env, props, compact) {
-    const content = view.renderContent(env)
+    const content = view.renderContent(env, compact)
     const body = ui.col({ w: "full", gap: 16 }, [
         renderHeader(env, compact === true),
         renderTabs(env),

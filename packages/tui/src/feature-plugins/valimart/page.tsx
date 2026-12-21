@@ -160,6 +160,7 @@ const flattenSummary = (value: unknown): Array<{ label: string; value: string }>
 }
 
 async function loginFlow(context: Plugin.Context, store: ValimartStore) {
+  if (!store.status()?.gatewayOrigin) return configureFlow(context, store)
   const account = await context.ui.dialog.prompt({ title: "登录 Valimart 公司网关", placeholder: "员工账号" })
   if (account === undefined) return
   if (!account.trim()) {
@@ -171,12 +172,15 @@ async function loginFlow(context: Plugin.Context, store: ValimartStore) {
     placeholder: "密码",
   })
   if (password === undefined) return
-  const next = await store.run(
-    "登录公司网关",
-    () => store.rpc.login({ account: account.trim(), password: password }),
-    { success: "已登录公司网关。" },
-  )
-  if (next) store.setStatus(next)
+  const next = await store.run("登录公司网关", () => store.rpc.login({ account: account.trim(), password }))
+  if (!next) return
+  store.setStatus(next)
+  if (!next.employee || (next.phase !== "ready" && next.phase !== "degraded")) {
+    store.toast(next.lastError || "登录失败。", "error", "登录公司网关")
+    return
+  }
+  if (next.lastError) store.toast(next.lastError, "warning", "已登录公司网关")
+  else store.toast("已登录公司网关。", "success")
 }
 
 async function logoutFlow(context: Plugin.Context, store: ValimartStore) {
@@ -190,18 +194,29 @@ async function logoutFlow(context: Plugin.Context, store: ValimartStore) {
 }
 
 async function configureFlow(context: Plugin.Context, store: ValimartStore) {
-  const origin = await context.ui.dialog.prompt({
-    title: "配置公司网关地址",
-    placeholder: "https://gateway.example.com",
-    value: store.status()?.gatewayOrigin,
-  })
-  if (origin === undefined) return
-  const next = await store.run(
-    "验证并保存公司网关地址",
-    () => store.rpc.configure({ origin: origin.trim() }),
-    { success: "公司网关地址已保存。" },
-  )
-  if (next) store.setStatus(next)
+  if (store.status()?.originSource === "environment") {
+    store.toast("网关地址由管理员指定。如需更改，请联系管理员。", "info")
+    return
+  }
+  let draft = store.status()?.gatewayOrigin
+  while (true) {
+    const origin = await context.ui.dialog.prompt({
+      title: "配置公司网关地址",
+      placeholder: "https://gateway.example.com:8790",
+      value: draft,
+    })
+    if (origin === undefined) return
+    draft = origin.trim()
+    const next = await store.run("验证并保存公司网关地址", () => store.rpc.configure({ origin: origin.trim() }))
+    if (!next) continue
+    if (!next.lastError && next.originSource === "manual" && next.gatewayOrigin) {
+      store.setStatus(next)
+      store.toast("公司网关地址已保存。", "success")
+      return
+    }
+    store.toast(next.lastError || "网关地址未保存。", "error", "配置公司网关地址")
+    if (next.originSource === "environment") return store.refresh()
+  }
 }
 
 async function discoverFlow(store: ValimartStore) {
@@ -218,14 +233,16 @@ function GatewayActions(props: { context: Plugin.Context; store: ValimartStore }
           <KeyHint key="o" label="退出登录" />
         </box>
       </Show>
-      <Show when={phase() !== "ready"}>
+      <Show when={props.store.status()?.gatewayOrigin && phase() === "signed-out"}>
         <box onMouseUp={() => void loginFlow(props.context, props.store)}>
           <KeyHint key="l" label="登录公司网关" />
         </box>
       </Show>
-      <box onMouseUp={() => void configureFlow(props.context, props.store)}>
-        <KeyHint key="g" label="配置网关地址" />
-      </box>
+      <Show when={props.store.status()?.originSource !== "environment"}>
+        <box onMouseUp={() => void configureFlow(props.context, props.store)}>
+          <KeyHint key="g" label="配置网关地址" />
+        </box>
+      </Show>
       <box onMouseUp={() => void discoverFlow(props.store)}>
         <KeyHint key="d" label="重新发现" />
       </box>
@@ -255,8 +272,11 @@ function OverviewSection(props: { context: Plugin.Context; store: ValimartStore 
       <Show
         when={status()}
         fallback={
-          <box flexGrow={1} alignItems="center" justifyContent="center">
-            <Spinner color={theme.text.muted}>正在读取公司网关状态…</Spinner>
+          <box flexGrow={1} gap={1} flexDirection="column">
+            <Show when={props.store.error()} fallback={<Spinner color={theme.text.muted}>正在读取公司网关状态…</Spinner>}>
+              {(message) => <ErrorState message={message()} />}
+            </Show>
+            <GatewayActions context={props.context} store={props.store} />
           </box>
         }
       >
@@ -1834,7 +1854,9 @@ function SettingsSection(props: { context: Plugin.Context; store: ValimartStore 
       <Show
         when={status()}
         fallback={
-          <Spinner color={theme.text.muted}>正在读取公司网关状态…</Spinner>
+          <Show when={!props.store.error()}>
+            <Spinner color={theme.text.muted}>正在读取公司网关状态…</Spinner>
+          </Show>
         }
       >
         {(current) => (
@@ -1924,7 +1946,8 @@ export function ValimartPage(props: { context: Plugin.Context; store: ValimartSt
             tone={healthTone(status()?.gatewayHealth)}
           />
           <text fg={theme.text.base} wrapMode="none">
-            {status()?.employee ? status()!.employee!.displayName : PHASE_LABEL[status()?.phase ?? "discovering"]}
+            {status()?.employee?.displayName ??
+              (!status() && props.store.error() ? "服务未连接" : PHASE_LABEL[status()?.phase ?? "discovering"])}
           </text>
           <Show when={(status()?.noticeCount ?? 0) > 0}>
             <Badge label={`${status()!.noticeCount} 条提醒`} tone="warning" />

@@ -9,7 +9,7 @@ import { Provider } from "@opencode/schema/provider"
 import { Skill } from "@opencode/schema/skill"
 import { Valimart } from "@opencode/schema/valimart"
 import { WebSearch } from "@opencode/schema/websearch"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Schema, Semaphore } from "effect"
 import { Credential } from "../../credential.js"
 import { Variant } from "../../variant.js"
 import {
@@ -43,6 +43,8 @@ const RESPONSES_PACKAGE = "@opencode/ai/providers/openai-compatible/responses"
 const MESSAGES_PACKAGE = "@opencode/ai/providers/anthropic-compatible"
 const IMAGES_PACKAGE = "@opencode/ai/providers/openai-compatible/images"
 const VALIMART_SEARCH_ID = WebSearch.ID.make("valimart")
+const adminOrigin = () =>
+  normalizeOrigin(process.env.VALIMART_GATEWAY_ORIGIN ?? process.env.HUILIMA_GATEWAY_ORIGIN ?? "")
 
 type OriginSource = "environment" | "manual" | "local" | "discovery"
 type Notice = { readonly id: number; readonly taskId?: number; readonly title?: string }
@@ -90,6 +92,8 @@ export const Plugin = define({
   id: "valimart.harness",
   effect: Effect.fn("ValimartPlugin")(function* (ctx: Context) {
     const credentials = yield* Credential.Service
+    // 启动探测和手动连接都会写入同一会话，串行执行以免旧探测覆盖刚保存的地址。
+    const connection = yield* Semaphore.make(1)
     const state: State = {
       phase: "discovering",
       gatewayHealth: "unknown",
@@ -309,9 +313,7 @@ export const Plugin = define({
     const probe = (origin: string) => probeGateway(origin).pipe(Effect.map((reachable) => ({ origin, reachable })))
 
     const resolveOrigin = Effect.fn("ValimartPlugin.resolveOrigin")(function* () {
-      const configured = normalizeOrigin(
-        process.env.VALIMART_GATEWAY_ORIGIN ?? process.env.HUILIMA_GATEWAY_ORIGIN ?? "",
-      )
+      const configured = adminOrigin()
       if (configured) {
         const result = yield* probe(configured)
         state.origin = result.origin
@@ -327,7 +329,9 @@ export const Plugin = define({
         state.origin = result.origin
         state.originSource = "manual"
         state.gatewayHealth = result.reachable ? "unknown" : "degraded"
-        if (!result.reachable) state.lastError = "已保存的公司网关当前无法连接。"
+        if (!result.reachable) {
+          state.lastError = "已保存的公司网关当前无法连接。请检查网络后重试，或重新填写网关地址。"
+        }
         return
       }
       const local = yield* probe(LOCAL_GATEWAY)
@@ -526,40 +530,39 @@ export const Plugin = define({
     })
 
     const configure = Effect.fn("ValimartPlugin.configure")(function* (input: string) {
+      if (adminOrigin()) {
+        return { ...snapshot(), lastError: "网关地址已由管理员固定，请联系管理员修改。" }
+      }
       const origin = normalizeOrigin(input)
       if (!origin) {
-        state.lastError = "网关地址只允许 http/https 主机和端口，不能包含账号、路径或查询参数。"
-        yield* publish()
-        return snapshot()
+        return { ...snapshot(), lastError: "请只填写 HTTP 或 HTTPS 地址和端口，去掉账号、路径、查询参数和片段。" }
       }
-      const reachable = yield* probeGateway(origin)
-      if (!reachable) {
-        state.lastError = "无法验证该地址上的公司网关。"
-        yield* publish()
-        return snapshot()
+      if (!(yield* probeGateway(origin))) {
+        return { ...snapshot(), lastError: "无法验证公司网关，地址未保存。请检查协议、主机、端口和网络连接。" }
       }
       yield* ctx.storage.set(ORIGIN_KEY, origin)
       if (state.origin !== origin) {
         if (state.token) yield* dropSession()
-        state.origin = origin
-        state.originSource = "manual"
         state.phase = "signed-out"
-        state.gatewayHealth = "unknown"
       }
+      state.origin = origin
+      state.originSource = "manual"
+      if (!state.token) state.gatewayHealth = "unknown"
       state.lastError = undefined
       yield* publish()
       return snapshot()
     })
 
     const discover = Effect.fn("ValimartPlugin.discover")(function* () {
-      state.phase = "discovering"
+      // 已登录时重新检测同一网关不应触发客户端清空员工数据和未提交的输入。
+      if (!state.token) state.phase = "discovering"
       state.lastError = undefined
       yield* publish()
       const previous = state.origin
       yield* resolveOrigin()
       if (previous !== state.origin && state.token) yield* dropSession()
+      if (state.origin && !state.token) state.phase = "signed-out"
       if (state.origin && state.token) yield* refreshSession()
-      else if (state.origin) state.phase = "signed-out"
       yield* publish()
       return snapshot()
     })
@@ -661,10 +664,10 @@ export const Plugin = define({
     const rpc = yield* ctx.rpc
       .register(Valimart.Definition, {
         status: () => Effect.sync(snapshot),
-        configure: (input) => configure(input.origin),
-        discover: () => discover(),
-        login: (input) => login(input.account, input.password),
-        logout: () => logout(),
+        configure: (input) => connection.withPermit(configure(input.origin)),
+        discover: () => connection.withPermit(discover()),
+        login: (input) => connection.withPermit(login(input.account, input.password)),
+        logout: () => connection.withPermit(logout()),
         models: () =>
           Effect.gen(function* () {
             yield* refreshCatalog()
@@ -965,7 +968,7 @@ export const Plugin = define({
 
     yield* Effect.forkScoped(
       Effect.gen(function* () {
-        yield* boot()
+        yield* connection.withPermit(boot())
         yield* Effect.forever(
           Effect.sleep("60 seconds").pipe(
             Effect.andThen(
@@ -976,7 +979,10 @@ export const Plugin = define({
                 yield* refreshCatalog()
                 yield* refreshShare()
                 yield* refreshNotices()
-              }).pipe(Effect.catchCause((cause) => Effect.logWarning("Valimart background refresh failed", { cause }))),
+              }).pipe(
+                connection.withPermit,
+                Effect.catchCause((cause) => Effect.logWarning("Valimart background refresh failed", { cause })),
+              ),
             ),
           ),
         )

@@ -26,6 +26,7 @@ function fieldGroup(label, editor, props) {
         ui.text(label, LABEL),
         ui.field({
             editor,
+            label,
             w: "full",
             size: "large",
             ...props,
@@ -87,7 +88,6 @@ view.login = function (env) {
             placeholder: I18n.T("placeholder.account"),
             invalid: Boolean(state.loginError),
             disabled: state.pending === "login",
-            onSubmit: () => actions.submitLogin(),
         }),
         fieldGroup(I18n.T("field.password"), editors.password, {
             key: "valimart-login-password",
@@ -95,7 +95,6 @@ view.login = function (env) {
             secure: true,
             invalid: Boolean(state.loginError),
             disabled: state.pending === "login",
-            onSubmit: () => actions.submitLogin(),
         }),
         ...(state.loginError ? [errorLine(state.loginError)] : []),
     ]
@@ -312,7 +311,6 @@ view.taskBind = function (env) {
                 placeholder: I18n.T("placeholder.account"),
                 disabled: state.pending === "bind",
                 invalid: Boolean(state.bindingError),
-                onSubmit: () => actions.submitBinding(),
             }),
             fieldGroup(I18n.T("field.password"), editors.bindingPassword, {
                 key: "valimart-bind-password",
@@ -320,7 +318,6 @@ view.taskBind = function (env) {
                 secure: true,
                 disabled: state.pending === "bind",
                 invalid: Boolean(state.bindingError),
-                onSubmit: () => actions.submitBinding(),
             }),
             ...(state.bindingError ? [errorLine(state.bindingError)] : []),
         ]),

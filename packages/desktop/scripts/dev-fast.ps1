@@ -40,9 +40,24 @@ $hadBundleI18n = Test-Path Env:OPENCODE_RUNE_BUNDLE_I18N
 $prevBundleI18n = if ($hadBundleI18n) { $env:OPENCODE_RUNE_BUNDLE_I18N } else { $null }
 $setBundleI18n = $false
 $sccacheState = $null
+$previousPath = $env:PATH
+$previousCli = $env:OPENCODE_DESKTOP_CLI_DEV
 
 Push-Location $root
 try {
+  $sourceCli = Join-Path (Split-Path $root -Parent) 'cli'
+  if (!$previousCli -and (Test-Path -LiteralPath (Join-Path $sourceCli 'src/index.ts')) -and
+      !$env:OPENCODE_RUNE_PACKAGED -and $Args -notcontains '--server') {
+    $env:OPENCODE_DESKTOP_CLI_DEV = $sourceCli
+  }
+  if ($env:OPENCODE_DESKTOP_CLI_DEV -and !(Get-Command bun.exe -ErrorAction SilentlyContinue)) {
+    # npm 安装的 Bun 可能只有脚本入口，Rust 启动后台服务需要找到实际的 bun.exe。
+    $executable = & bun -e 'console.log(process.execPath)'
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $executable -PathType Leaf)) {
+      throw 'Cannot resolve the Bun executable for the development CLI.'
+    }
+    $env:PATH = (Split-Path $executable -Parent) + [IO.Path]::PathSeparator + $previousPath
+  }
   if ([string]::IsNullOrEmpty($env:OPENCODE_RUNE_BUNDLE_I18N)) {
     $env:OPENCODE_RUNE_BUNDLE_I18N = '1'
     $setBundleI18n = $true
@@ -64,6 +79,8 @@ try {
   & cargo @cargoArgs
   exit $LASTEXITCODE
 } finally {
+  $env:PATH = $previousPath
+  $env:OPENCODE_DESKTOP_CLI_DEV = $previousCli
   Pop-Location
   if ($setBundleI18n) {
     if ($hadBundleI18n) {
