@@ -4,7 +4,6 @@ pub use opencode_feature_settings::*;
 
 mod feature;
 pub(crate) mod split;
-mod updater_fallback;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;
 

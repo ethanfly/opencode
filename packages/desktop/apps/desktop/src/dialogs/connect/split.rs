@@ -55,8 +55,6 @@ pub(crate) struct ConnectDialogsModule {
     pub(super) open_connect: fn(&mut App, Option<&str>, bool, &mut Tx),
     pub(super) open_connect_accounts: fn(&mut App, &str, bool, &mut Tx),
     pub(super) activate_account: fn(&mut App, &str, &str, &str),
-    pub(super) open_usage_limit: fn(&mut App, bool, &mut Tx) -> bool,
-    pub(super) open_unpaid: fn(&mut App, &mut Tx),
     close_connect_detached: fn(&mut App, &mut Tx),
     key_connect: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     catalogs_changed_on: fn(&mut App, &ServerKey, &mut Tx),
@@ -138,8 +136,6 @@ pub(crate) async fn load_connect_dialogs_module() -> ConnectDialogsModule {
         open_connect: |s, provider, from_settings, tx| connect_open(s, provider, from_settings, tx),
         open_connect_accounts: |s, provider, from_settings, tx| connect_open_accounts(s, provider, from_settings, tx),
         activate_account: |s, name, id, label| run_activate_account(s, name, id, label),
-        open_usage_limit: |s, workspace, tx| usage_limit::open(s, workspace, tx),
-        open_unpaid: |s, tx| unpaid::open(s, tx),
         close_connect_detached: |s, tx| connect_close_detached_impl(s, tx),
         key_connect: |s, ev, tx| connect_key(s, ev, tx),
         catalogs_changed_on: |s, server, tx| catalogs_changed_on(s, server, tx),
@@ -463,38 +459,6 @@ pub(super) fn activate_account(s: &mut App, provider_name: &str, account_id: &st
         }),
         None,
     );
-}
-
-pub(crate) fn open_unpaid(s: &mut App, tx: &mut Tx) {
-    if let Some(m) = ready_module(s) {
-        (m.open_unpaid)(s, tx);
-        return;
-    }
-    tx.instant();
-    let return_focus = tx.focused().map(str::to_owned);
-    ConnectHost::before_dialog_open(s);
-    let server = ConnectHost::server_key(s);
-    let ctx = ActionContext::capture(s, server);
-    begin_pending_modal(s, SplitOverlay::Unpaid, ctx.clone(), false, return_focus);
-    start_or_enqueue(s, Some(PendingConnectAction::OpenUnpaid { ctx }), Some(tx));
-}
-
-pub(super) fn open_usage_limit_deferred(s: &mut App, workspace: bool) -> bool {
-    if let Some(m) = ready_module(s) {
-        return (m.open_usage_limit)(s, workspace, &mut Tx::default());
-    }
-    if s.kernel.slots.get(&CONNECT).is_modal_open() || has_pending_modal(s) {
-        return false;
-    }
-    let now = AppEnv::now_ms(s);
-    if ConnectHost::chatgpt_usage_limit_seen_at(s).is_some_and(|seen| now.saturating_sub(seen) < usage_limit::WINDOW_MS) {
-        return false;
-    }
-    let server = ConnectHost::server_key(s);
-    let ctx = ActionContext::capture(s, server);
-    begin_pending_modal(s, SplitOverlay::UsageLimit, ctx.clone(), false, None);
-    start_or_enqueue(s, Some(PendingConnectAction::OpenUsageLimit { ctx, workspace }), None);
-    true
 }
 
 pub(crate) fn toggle_mcp_dialog(s: &mut App, tx: &mut Tx) {

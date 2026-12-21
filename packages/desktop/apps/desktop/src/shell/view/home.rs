@@ -10,7 +10,6 @@ pub(crate) mod projects;
 mod row;
 mod search;
 mod servers;
-pub(crate) mod tip;
 
 pub(crate) use projects::home_projects_popover;
 
@@ -248,7 +247,7 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
         page = page.child(row().key("home-projects-bar").w_full().px(12.0).pt(12.0).mb(-12.0).child(projects::dropdown_trigger(s, p, s.home_selected())).paint_order(1));
     }
     // The scroller takes what the dropdown and the foot leave; the provider tip floats over its foot (#64885).
-    page = page.child(col().key("home-body").w_full().grow(1.0).shrink().min_h(0.0).child(scroller).children(tip::tip(s, p)));
+    page = page.child(col().key("home-body").w_full().grow(1.0).shrink().min_h(0.0).child(scroller));
     if tier == Tier::Medium {
         // `hidden shrink-0 px-3 py-2 md:block lg:hidden`: a row, Settings and Help at its ends.
         page = page.child(projects::utility(p, false).key("home-utility-foot").px(12.0).py(8.0));

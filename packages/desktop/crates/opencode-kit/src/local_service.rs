@@ -4,7 +4,7 @@
 //! `password`), with `<state>` = `XDG_STATE_HOME`, else `<home>/.local/state` on every platform
 //! and `<home>` = `USERPROFILE` on Windows; `service-local.json` there for Desktop's local channel
 //! (`OPENCODE_DESKTOP_SERVER_CHANNEL=local`). The CLI's own config (`hostname`, `port`,
-//! `password` in `OPENCODE_CONFIG_DIR`, else `<config>/valimart-harness/service.json`) comes after, for a
+//! `password` in `VALIMART_HARNESS_CONFIG_DIR`, else `<config>/valimart-harness/service.json`) comes after, for a
 //! service that hasn't registered. Packages can set `OPENCODE_RUNE_SERVICE_FILE` at build time to
 //! match a bundled CLI that uses a different filename for both registration and config.
 
@@ -63,6 +63,18 @@ pub fn parse_service_json(text: &str) -> Option<LocalService> {
 // 与 CLI 的 PRODUCT_SLUG 共用目录约定，避免桌面一直等待旧目录中的注册文件。
 pub const SERVICE_DIR: &str = "valimart-harness";
 
+/// 客户端、主题、插件与本地服务共用一个配置根，不能回读上游客户端目录。
+pub fn config_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if let Some(custom) = var("VALIMART_HARNESS_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(custom));
+    }
+    let base = var("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| rune_core::dirs::home_from(&var).map(|home| home.join(".config")))?;
+    Some(base.join(SERVICE_DIR))
+}
+
 const SERVICE_FILE: &str = match option_env!("OPENCODE_RUNE_SERVICE_FILE") {
     Some(name) => name,
     None => "service.json",
@@ -88,8 +100,7 @@ fn candidate_paths(var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
     let name = registration_filename(&var);
     [
         xdg("XDG_STATE_HOME", &[".local", "state"]).map(|d| d.join(SERVICE_DIR).join(name)),
-        set("OPENCODE_CONFIG_DIR").map(|d| d.join(name)),
-        xdg("XDG_CONFIG_HOME", &[".config"]).map(|d| d.join(SERVICE_DIR).join(name)),
+        config_dir(&var).map(|d| d.join(name)),
     ]
     .into_iter()
     .flatten()

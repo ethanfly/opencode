@@ -106,13 +106,13 @@ runtime.DISCOVER_SCRIPT = [
 
 // Prints the saved `service.json` (or `service-local.json` falling back to `service.json` for
 // local builds) inside a format-split sentinel so login-shell startup output cannot corrupt JSON
-// parsing. Matches `shell_env.rs` config-dir resolution: `OPENCODE_CONFIG_DIR`, else
-// `<XDG_CONFIG_HOME || $HOME/.config>/opencode`. Prints nothing when absent or unreadable.
+// parsing. Matches `shell_env.rs` config-dir resolution: `VALIMART_HARNESS_CONFIG_DIR`, else
+// `<XDG_CONFIG_HOME || $HOME/.config>/valimart-harness`. Prints nothing when absent or unreadable.
 runtime.serviceConfigScript = function serviceConfigScript(packaged, marker) {
     const lines = [
-        '__oc_d="${OPENCODE_CONFIG_DIR:-}"',
-        '[ -n "$__oc_d" ] || [ -z "${XDG_CONFIG_HOME:-}" ] || __oc_d="$XDG_CONFIG_HOME/opencode"',
-        '[ -n "$__oc_d" ] || [ -z "${HOME:-}" ] || __oc_d="$HOME/.config/opencode"',
+        '__oc_d="${VALIMART_HARNESS_CONFIG_DIR:-}"',
+        '[ -n "$__oc_d" ] || [ -z "${XDG_CONFIG_HOME:-}" ] || __oc_d="$XDG_CONFIG_HOME/valimart-harness"',
+        '[ -n "$__oc_d" ] || [ -z "${HOME:-}" ] || __oc_d="$HOME/.config/valimart-harness"',
         packaged ? '__oc_f="$__oc_d/service.json"' : '__oc_f="$__oc_d/service-local.json"',
     ];
     if (!packaged) {

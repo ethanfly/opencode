@@ -267,53 +267,87 @@ const startPlugin = Effect.gen(function* () {
 it.live("verifies a manual gateway before changing the saved address or employee session", () =>
   withGateway((origin) =>
     withLegacyGateway((legacy) =>
-      withEnv(
-        { VALIMART_GATEWAY_ORIGIN: undefined, HUILIMA_GATEWAY_ORIGIN: undefined },
-        () =>
-          Effect.gen(function* () {
-            const storage = PluginHost.storage(yield* KV.Service, "test")
-            const key = "valimart.gateway-origin"
-            yield* storage.set(key, legacy)
-            const client = yield* startPlugin
-            const initial = yield* eventually(client.status({}), (status) => status.phase === "signed-out")
-            expect(initial.gatewayOrigin).toBe(legacy)
-            const saved = yield* client.configure({ origin: ` ${origin}/ ` })
-            expect(saved.originSource).toBe("manual")
-            expect(saved.gatewayOrigin).toBe(origin)
-            expect(saved.lastError).toBeUndefined()
+      withEnv({ VALIMART_GATEWAY_ORIGIN: undefined, HUILIMA_GATEWAY_ORIGIN: undefined }, () =>
+        Effect.gen(function* () {
+          const storage = PluginHost.storage(yield* KV.Service, "test")
+          const key = "valimart.gateway-origin"
+          yield* storage.set(key, legacy)
+          const client = yield* startPlugin
+          const initial = yield* eventually(client.status({}), (status) => status.phase === "signed-out")
+          expect(initial.gatewayOrigin).toBe(legacy)
+          const saved = yield* client.configure({ origin: ` ${origin}/ ` })
+          expect(saved.originSource).toBe("manual")
+          expect(saved.gatewayOrigin).toBe(origin)
+          expect(saved.lastError).toBeUndefined()
+          expect(yield* storage.get(key)).toBe(origin)
+          const signedIn = yield* client.login({ account: "alice", password: "right-password" })
+          expect(signedIn.phase).toBe("ready")
+          const rechecked = yield* client.discover({})
+          expect(rechecked.phase).toBe("ready")
+          expect(rechecked.employee).toEqual(signedIn.employee)
+          expect(rechecked.modelCount).toBe(signedIn.modelCount)
+          const credentials = yield* Credential.Service
+          for (const input of [
+            `${legacy}/desk`,
+            `${legacy}/desk/..`,
+            `${legacy}?test`,
+            `${legacy}#`,
+            legacy.replace("://", "://user@"),
+            "http://127.0.0.1:1",
+          ]) {
+            const failed = yield* client.configure({ origin: input })
+            expect(failed.lastError).toBeTruthy()
+            expect(failed.gatewayOrigin).toBe(origin)
+            expect(failed.employee).toEqual(signedIn.employee)
+            expect(yield* client.status({})).toEqual(rechecked)
             expect(yield* storage.get(key)).toBe(origin)
-            const signedIn = yield* client.login({ account: "alice", password: "right-password" })
-            expect(signedIn.phase).toBe("ready")
-            const rechecked = yield* client.discover({})
-            expect(rechecked.phase).toBe("ready")
-            expect(rechecked.employee).toEqual(signedIn.employee)
-            expect(rechecked.modelCount).toBe(signedIn.modelCount)
-            const credentials = yield* Credential.Service
-            for (const input of [
-              `${legacy}/desk`,
-              `${legacy}/desk/..`,
-              `${legacy}?test`,
-              `${legacy}#`,
-              legacy.replace("://", "://user@"),
-              "http://127.0.0.1:1",
-            ]) {
-              const failed = yield* client.configure({ origin: input })
-              expect(failed.lastError).toBeTruthy()
-              expect(failed.gatewayOrigin).toBe(origin)
-              expect(failed.employee).toEqual(signedIn.employee)
-              expect(yield* client.status({})).toEqual(rechecked)
-              expect(yield* storage.get(key)).toBe(origin)
-              expect(yield* credentials.list(integrationID)).toHaveLength(1)
-            }
-            const switched = yield* client.configure({ origin: legacy })
-            expect(switched.phase).toBe("signed-out")
-            expect(switched.gatewayOrigin).toBe(legacy)
-            expect(switched.employee).toBeUndefined()
-            expect(switched.modelCount).toBe(0)
-            expect(yield* credentials.list(integrationID)).toEqual([])
-            expect((yield* client.discover({})).gatewayOrigin).toBe(legacy)
-          }),
+            expect(yield* credentials.list(integrationID)).toHaveLength(1)
+          }
+          const switched = yield* client.configure({ origin: legacy })
+          expect(switched.phase).toBe("signed-out")
+          expect(switched.gatewayOrigin).toBe(legacy)
+          expect(switched.employee).toBeUndefined()
+          expect(switched.modelCount).toBe(0)
+          expect(yield* credentials.list(integrationID)).toEqual([])
+          expect((yield* client.discover({})).gatewayOrigin).toBe(legacy)
+        }),
       ),
+    ),
+  ),
+)
+
+it.live("limits the provider, model and default snapshots to the signed-in gateway", () =>
+  withGateway((origin) =>
+    withEnv({ VALIMART_GATEWAY_ORIGIN: origin }, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        const models = yield* Model.Service
+        const gateway = Provider.ID.make("valimart")
+        const alias = Model.ID.make("local-alias")
+        yield* providers.transform((editor) => {
+          for (const id of [Provider.ID.make("opencode"), Provider.ID.make("custom"), gateway]) {
+            editor.add({ info: { ...Provider.Info.empty(id), activation: "enabled" }, models: [] })
+          }
+        })
+        yield* models.transform((editor) => {
+          editor.update(gateway, alias, (model) => (model.enabled = true))
+          editor.default.set(gateway, alias)
+        })
+        const client = yield* startPlugin
+        yield* eventually(client.status({}), (status) => status.phase === "signed-out")
+        expect(yield* providers.all()).toEqual([])
+        expect(yield* models.default()).toBeUndefined()
+        yield* client.login({ account: "alice", password: "right-password" })
+        expect((yield* providers.available()).map((provider) => provider.id)).toEqual([gateway])
+        expect(yield* providers.get(Provider.ID.make("custom"))).toBeUndefined()
+        expect(yield* models.get(gateway, alias)).toBeUndefined()
+        expect((yield* models.available()).map((model) => String(model.id))).toEqual(["chat-1"])
+        expect((yield* models.default())?.id).toBe(Model.ID.make("chat-1"))
+        yield* client.logout({})
+        expect(yield* providers.available()).toEqual([])
+        expect(yield* models.available()).toEqual([])
+        expect(yield* models.default()).toBeUndefined()
+      }),
     ),
   ),
 )

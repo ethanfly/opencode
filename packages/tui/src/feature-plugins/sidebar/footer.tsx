@@ -4,7 +4,6 @@ import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { FilePath } from "../../ui/file-path"
 import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
 import { usePromptMove } from "../../component/prompt/move"
-import { hasConnectedProvider } from "../../util/connected-provider"
 
 export function SidebarOnboarding(props: { context: Plugin.Context; sessionID: string }) {
   const dimensions = useTerminalDimensions()
@@ -15,11 +14,8 @@ export function SidebarOnboarding(props: { context: Plugin.Context; sessionID: s
   const showOnboarding = createMemo(() => {
     if (dimensions().height < 22) return false
     const location = session()?.location ?? props.context.location
-    const integrations = props.context.data.location.integration.list(location)
-    const providers = props.context.data.location.provider.list(location)
     const models = props.context.data.location.model.list(location)
-    if (!integrations || !providers || !models) return false
-    return !onboarding.dismissed && !hasConnectedProvider({ integrations, providers, models })
+    return !onboarding.dismissed && models !== undefined && !models.some((model) => model.providerID === "valimart")
   })
 
   return (
@@ -54,19 +50,16 @@ export function SidebarOnboarding(props: { context: Plugin.Context; sessionID: s
               ✕
             </text>
           </box>
-          <text fg={props.context.theme.text.muted}>OpenCode includes free models so you can start immediately.</text>
-          <text fg={props.context.theme.text.muted}>
-            Connect from 75+ providers to use other models, including Claude, GPT, Gemini etc
-          </text>
+          <text fg={props.context.theme.text.muted}>Sign in to load your company models.</text>
           <box
             id="sidebar.footer.getting-started.connect"
             flexDirection="row"
             gap={1}
             justifyContent="space-between"
-            onMouseUp={() => props.context.keymap.dispatch("provider.connect")}
+            onMouseUp={() => props.context.keymap.dispatch("valimart.open")}
           >
-            <text fg={props.context.theme.text.base}>Connect provider</text>
-            <text fg={props.context.theme.text.muted}>/connect</text>
+            <text fg={props.context.theme.text.base}>Company gateway</text>
+            <text fg={props.context.theme.text.muted}>/valimart</text>
           </box>
         </box>
       </box>

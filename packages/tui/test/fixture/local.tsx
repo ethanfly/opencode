@@ -105,6 +105,8 @@ export async function renderLocal(
     state: temporary.path,
     async [Symbol.asyncDispose]() {
       setup.renderer.destroy()
+      // Windows 清理目录前必须等已排队的模型偏好写入释放文件锁。
+      await local.model.flush()
       await temporary[Symbol.asyncDispose]()
     },
   }
@@ -116,7 +118,7 @@ export function model(id: string, variants: string[] = []): ModelInfo {
   return {
     id,
     modelID: id,
-    providerID: "provider",
+    providerID: "valimart",
     name: id,
     status: "active",
     enabled: true,

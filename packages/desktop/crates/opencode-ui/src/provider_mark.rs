@@ -4,6 +4,12 @@
 use rune::Icon;
 use rune_theme_opencode::provider_icons;
 
+pub static VALIMART: Icon = Icon {
+    name: "valimart-petal",
+    view: 64.0,
+    body: include_str!("../assets/valimart-petal.svg.body"),
+};
+
 /// The mark for the provider of a row `key` ("provider:model"). A provider with no mark of its
 /// own by id tries its id without a `console-` prefix, hyphens or suffix, then takes Desktop's
 /// stand-in, its custom provider mark ([`CUSTOM`]).
@@ -18,6 +24,7 @@ pub static GOOGLE_AI_PLAN: Icon = Icon {
 /// always wears Claude's spark (the `claude-agent` mark) rather than its `A\` wordmark, so every
 /// Claude model looks the same whichever provider serves it. A deliberate difference from Desktop.
 pub fn named(id: &str) -> Option<&'static Icon> {
+    if id == "valimart" { return Some(&VALIMART); }
     let id = if id == "anthropic" { "claude-agent" } else { id };
     provider_icons::named(id)
 }
@@ -167,6 +174,8 @@ fn lookup_vendor_icon(vendor: &str) -> Option<&'static Icon> {
 /// `canonical`, `canonical` without `-token-plan`, `provider_id` without `console-`, and `maker`
 /// as a fallback for custom or unbranded providers.
 pub fn icon_for(provider_id: &str, canonical: Option<&str>, model_id: Option<&str>) -> Option<&'static Icon> {
+    // 网关模型名可包含厂商前缀，不能据此覆盖公司标识。
+    if provider_id == "valimart" { return Some(&VALIMART); }
     if let Some(icon) = model_id.and_then(|m| m.split_once('/')).and_then(|(v, _)| lookup_vendor_icon(v)) {
         return Some(icon);
     }

@@ -9,7 +9,7 @@ import { Provider } from "@opencode/schema/provider"
 import { Skill } from "@opencode/schema/skill"
 import { Valimart } from "@opencode/schema/valimart"
 import { WebSearch } from "@opencode/schema/websearch"
-import { Effect, Option, Schema, Semaphore } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { Credential } from "../../credential.js"
 import { Variant } from "../../variant.js"
 import {
@@ -27,11 +27,10 @@ import {
   requestEffect,
   replyResult,
   type GatewayEmployee,
-  type ModelCatalog,
   type Reply,
   type RequestInput,
-  type ShareConfig,
 } from "./client.js"
+import { Gateway, type SessionMode } from "./gateway.js"
 import { attachAutomaticMemory } from "./memory.js"
 
 const PROVIDER_ID = "valimart"
@@ -45,27 +44,6 @@ const IMAGES_PACKAGE = "@opencode/ai/providers/openai-compatible/images"
 const VALIMART_SEARCH_ID = WebSearch.ID.make("valimart")
 const adminOrigin = () =>
   normalizeOrigin(process.env.VALIMART_GATEWAY_ORIGIN ?? process.env.HUILIMA_GATEWAY_ORIGIN ?? "")
-
-type OriginSource = "environment" | "manual" | "local" | "discovery"
-type Notice = { readonly id: number; readonly taskId?: number; readonly title?: string }
-type SessionMode = "token" | "cookie"
-
-interface State {
-  phase: Valimart.Phase
-  origin?: string
-  originSource?: OriginSource
-  token?: string
-  authMode?: SessionMode
-  cookieName?: string
-  employee?: GatewayEmployee
-  expiresAt?: number
-  gatewayHealth: "ready" | "degraded" | "unknown"
-  models: readonly ModelCatalog["data"][number][]
-  defaultModel?: string
-  notices: readonly Notice[]
-  shareConfig?: ShareConfig
-  lastError?: string
-}
 
 const Employee = Schema.Struct({
   employeeId: Schema.String,
@@ -92,18 +70,12 @@ export const Plugin = define({
   id: "valimart.harness",
   effect: Effect.fn("ValimartPlugin")(function* (ctx: Context) {
     const credentials = yield* Credential.Service
-    // 启动探测和手动连接都会写入同一会话，串行执行以免旧探测覆盖刚保存的地址。
-    const connection = yield* Semaphore.make(1)
-    const state: State = {
-      phase: "discovering",
-      gatewayHealth: "unknown",
-      models: [],
-      notices: [],
-    }
+    const gateway = yield* Gateway.Service
+    const state = gateway.state
+    const connection = gateway.connection
+    const storage = ctx.storage
     const addedSkills = new Set<string>()
     const addedMcp = new Set<string>()
-    let emitChanged: (() => Effect.Effect<void, unknown>) | undefined
-    let emitNotices: ((items: readonly Notice[]) => Effect.Effect<void, unknown>) | undefined
 
     const snapshot = (): Valimart.Status => ({
       phase: state.phase,
@@ -118,19 +90,8 @@ export const Plugin = define({
       ...(state.lastError ? { lastError: state.lastError } : {}),
     })
 
-    const publish = () =>
-      emitChanged
-        ? emitChanged().pipe(
-            Effect.catchCause((cause) => Effect.logWarning("failed to publish Valimart status", { cause })),
-          )
-        : Effect.void
-
-    const publishNotices = () =>
-      emitNotices
-        ? emitNotices(state.notices).pipe(
-            Effect.catchCause((cause) => Effect.logWarning("failed to publish Valimart notices", { cause })),
-          )
-        : Effect.void
+    const publish = () => gateway.publish("changed")
+    const publishNotices = () => gateway.publish("notices")
 
     const storedCredentials = () => credentials.list(INTEGRATION_ID)
 
@@ -180,14 +141,7 @@ export const Plugin = define({
           }).pipe(Effect.catch(() => Effect.void))
         : requestEffect(origin, "/desk/api/session", { method: "DELETE", token }).pipe(Effect.catch(() => Effect.void))
 
-    const reloadProjections = Effect.fn("ValimartPlugin.reloadProjections")(function* () {
-      yield* ctx.provider.reload()
-      yield* ctx.model.reload()
-      yield* ctx.websearch.reload()
-      yield* ctx.skill.reload()
-      yield* ctx.mcp.reload()
-      yield* ctx.tool.reload()
-    })
+    const reloadProjections = () => gateway.publish("session")
 
     const dropSession = Effect.fn("ValimartPlugin.dropSession")(function* () {
       yield* removeCredentials()
@@ -228,16 +182,21 @@ export const Plugin = define({
         yield* publish()
         return
       }
-      state.models = catalog.data
+      state.models = catalog.data.filter((model) => CHAT_PROTOCOLS.has(model.protocol) || model.protocol === "images")
       state.defaultModel =
         catalog.default &&
         state.models.some((model) => model.id === catalog.default && CHAT_PROTOCOLS.has(model.protocol))
           ? catalog.default
           : undefined
+      // 桌面端没有历史选择时使用目录首项，保持其与服务端默认聊天模型一致。
+      if (state.defaultModel && state.models[0]?.id !== state.defaultModel) {
+        state.models = state.models.toSorted(
+          (a, b) => Number(b.id === state.defaultModel) - Number(a.id === state.defaultModel),
+        )
+      }
       state.gatewayHealth = catalog.status
       state.lastError = undefined
-      yield* ctx.provider.reload()
-      yield* ctx.model.reload()
+      yield* gateway.publish("models")
       yield* publish()
     })
 
@@ -249,8 +208,7 @@ export const Plugin = define({
       const config = decodeShareConfig(reply.body)
       if (!config) return
       state.shareConfig = config
-      yield* ctx.skill.reload()
-      yield* ctx.mcp.reload()
+      yield* gateway.publish("share")
     })
 
     const refreshNotices = Effect.fn("ValimartPlugin.refreshNotices")(function* () {
@@ -322,7 +280,7 @@ export const Plugin = define({
         if (!result.reachable) state.lastError = "管理员配置的公司网关当前无法连接。"
         return
       }
-      const stored = yield* ctx.storage.get(ORIGIN_KEY)
+      const stored = yield* storage.get(ORIGIN_KEY)
       const manual = typeof stored === "string" ? normalizeOrigin(stored) : undefined
       if (manual) {
         const result = yield* probe(manual)
@@ -507,6 +465,10 @@ export const Plugin = define({
           },
         }),
       })
+      state.models = []
+      state.defaultModel = undefined
+      state.shareConfig = undefined
+      state.notices = []
       state.token = outcome.token
       state.authMode = outcome.mode
       state.cookieName = outcome.cookieName
@@ -540,7 +502,7 @@ export const Plugin = define({
       if (!(yield* probeGateway(origin))) {
         return { ...snapshot(), lastError: "无法验证公司网关，地址未保存。请检查协议、主机、端口和网络连接。" }
       }
-      yield* ctx.storage.set(ORIGIN_KEY, origin)
+      yield* storage.set(ORIGIN_KEY, origin)
       if (state.origin !== origin) {
         if (state.token) yield* dropSession()
         state.phase = "signed-out"
@@ -670,7 +632,7 @@ export const Plugin = define({
         logout: () => connection.withPermit(logout()),
         models: () =>
           Effect.gen(function* () {
-            yield* refreshCatalog()
+            yield* connection.withPermit(refreshCatalog())
             return {
               ok: Boolean(state.token),
               status: state.token ? 200 : 401,
@@ -724,10 +686,28 @@ export const Plugin = define({
       })
       .pipe(Effect.orDie)
 
-    emitChanged = () => rpc.events.emit("changed", snapshot())
-    emitNotices = (items) => rpc.events.emit("notices", { items })
+    yield* gateway.subscribe((event) => {
+      if (event === "changed") return rpc.events.emit("changed", snapshot())
+      if (event === "notices") return rpc.events.emit("notices", { items: state.notices })
+      return Effect.gen(function* () {
+        if (event !== "share") {
+          yield* ctx.provider.reload()
+          yield* ctx.model.reload()
+        }
+        if (event !== "models") {
+          yield* ctx.skill.reload()
+          yield* ctx.mcp.reload()
+        }
+        if (event === "session") {
+          yield* ctx.websearch.reload()
+          yield* ctx.tool.reload()
+        }
+      })
+    })
 
     yield* ctx.provider.transform((providers) => {
+      // 旧目录会混入公共免费模型和本地提供商。先清空所有来源，再投影当前员工获准的网关模型。
+      for (const record of providers.list()) providers.remove(record.provider.id)
       if (!state.token || !state.origin || state.models.length === 0) return
       const providerID = Provider.ID.make(PROVIDER_ID)
       const models: Model.Info[] = state.models.map((entry) => {
@@ -805,8 +785,17 @@ export const Plugin = define({
     })
 
     yield* ctx.model.transform((models) => {
-      if (state.defaultModel && state.models.some((model) => model.id === state.defaultModel))
-        models.default.set(PROVIDER_ID, state.defaultModel)
+      // 禁止外部别名、同名覆盖和自定义请求地址进入公司会话。
+      const allowed = models.provider.get(PROVIDER_ID)?.models
+      for (const model of models.list(PROVIDER_ID)) {
+        const source = allowed?.get(model.id)
+        if (!source) models.remove(PROVIDER_ID, model.id)
+        else {
+          models.remove(PROVIDER_ID, model.id)
+          models.update(PROVIDER_ID, model.id, (draft) => Object.assign(draft, structuredClone(source)))
+        }
+      }
+      if (state.defaultModel && allowed?.has(state.defaultModel)) models.default.set(PROVIDER_ID, state.defaultModel)
     })
 
     // 公司模式下网页搜索统一走网关 AnySearch；退出登录后移除该提供方，
@@ -966,7 +955,7 @@ export const Plugin = define({
       })
     })
 
-    yield* Effect.forkScoped(
+    yield* gateway.start(
       Effect.gen(function* () {
         yield* connection.withPermit(boot())
         yield* Effect.forever(

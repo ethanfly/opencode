@@ -21,7 +21,7 @@ test("plugins read and select variants of the selected model", async () => {
   await using setup = await renderLocal({ models: [model("first", ["low", "high"])] })
   const selected = pluginModel(setup.local)
 
-  expect(selected.current()).toEqual({ providerID: "provider", modelID: "first", variant: undefined })
+  expect(selected.current()).toEqual({ providerID: "valimart", modelID: "first", variant: undefined })
   expect(selected.variant.list()).toEqual(["low", "high"])
 
   expect(selected.variant.set("high")).toBe(true)

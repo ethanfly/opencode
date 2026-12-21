@@ -16,7 +16,8 @@ sessions, CLI commands and plugin manifests keep working.
   `Settings · Valimart Harness`; auxiliary plugin windows default to the same
   window title.
 - App, taskbar, tray, installer, Web favicon and PWA icons use the Valimart
-  petal mark (`features/settings/assets/valimart-petal.svg.body`).
+  petal mark (`crates/opencode-ui/assets/valimart-petal.svg.body`). The model
+  picker, Settings and splash share this asset.
 - The New Session wordmark, startup splash outline and egg (lodger) animation
   spell `VALIMART` in the shared 234×42 eight-letter grid. The egg's notch,
   grip and lodger geometry stay inside the final `T` stem.
@@ -32,8 +33,8 @@ sessions, CLI commands and plugin manifests keep working.
 - Display strings in `crates/opencode-i18n/locales/{rune,official,fill}` that
   named the upstream product now say `Valimart Harness`, and upstream company
   names say `Valimart`.
-- Preserve upstream product names that identify a provider or console the
-  user still connects to: `OpenCode Go`, `OpenCode Zen`, `OpenCode Console`.
+- Built-in plugin messages use the same brand before inserting user values.
+  Public providers, subscription promotions and upstream update prompts are hidden.
 - Preserve technical compatibility strings: `opencode.json`, `OPENCODE_*`
   environment variables, `opencode` CLI commands, `opencode://` URLs,
   `X-OpenCode-Capabilities`, internal crate names, app IDs and data

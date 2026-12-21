@@ -44,8 +44,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const permission = usePermission()
     const location = useLocation()
 
-    const models = () => data.location.model.list(location.ref)
-    const providers = () => data.location.provider.list(location.ref)
+    const models = createMemo(() => data.location.model.list(location.ref)?.filter((m) => m.providerID === "valimart"))
+    const providers = createMemo(() => data.location.provider.list(location.ref)?.filter((p) => p.id === "valimart"))
 
     // Indexed because the model picker looks up every model, and catalogs such as OpenRouter's hold thousands.
     const modelIndex = createMemo(
@@ -287,12 +287,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         const selected =
           selectionState.selectionBySessionAgent[sessionID]?.[current.id] ??
           (!session?.agent || session.agent === current.id ? durableSelection(sessionID) : undefined)
-        if (selected) {
-          const info = models()?.find((item) => item.providerID === selected.providerID && item.id === selected.modelID)
+        // 历史会话可能仍引用外部或已下架模型，恢复选择时也必须验证当前项目的授权目录。
+        const info = selected && findModel(selected)
+        if (selected && info) {
           return {
             ...selected,
-            variant:
-              !info || info.variants.some((variant) => variant.id === selected.variant) ? selected.variant : undefined,
+            variant: info.variants.some((variant) => variant.id === selected.variant) ? selected.variant : undefined,
           }
         }
         const model = newSessionModel()
@@ -371,6 +371,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       return {
         current: currentModel,
         selection: currentSelection,
+        flush: repository.flush,
         remember() {
           const current = agent.current()
           const selection = currentSelection()
@@ -416,8 +417,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           const value = currentSelection()
           if (!value) {
             return {
-              provider: "Connect a provider",
-              model: "No provider selected",
+              provider: "Valimart Harness",
+              model: "Select a company model",
               reasoning: false,
             }
           }

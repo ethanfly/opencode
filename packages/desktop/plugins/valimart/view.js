@@ -731,14 +731,15 @@ function memoryView(env) {
 
     if (canWrite) {
         const noteText = editors.memoryNote.Text()
-        const count = [...noteText].length
+        const count = [...noteText.trim()].length
         children.push(
             section(I18n.T("memory.noteTitle"), I18n.T("memory.noteDescription", { scope: I18n.T(`memory.${state.memoryScope}`) }), [
                 ui.field({
                     key: "valimart-memory-note",
                     editor: editors.memoryNote,
                     w: "full",
-                    size: "large",
+                    // 多行编辑器不接受单行控件的字符串尺寸，使用默认字号，避免整页停止绘制。
+                    label: I18n.T("memory.noteTitle"),
                     multiline: true,
                     placeholder: I18n.T("placeholder.memoryNote"),
                     invalid: count > 500,
@@ -748,7 +749,7 @@ function memoryView(env) {
                         size: 11,
                         weight: "regular",
                         lineHeight: 16,
-                        color: count > 500 || count === 0 ? "text-weaker" : "status-warning",
+                        color: count > 500 ? "status-danger" : "text-weak",
                         grow: 1,
                         tabular: true,
                     }),
@@ -788,7 +789,7 @@ function tasksView(env) {
             return ui.col({ w: "full", gap: 12 }, [
                 ui.row({ w: "full", gap: 8, align: "center" }, [
                     button(I18n.T("action.back"), { key: "task-back", icon: "arrow-left", variant: "ghost", onPress: () => actions.closeTask() }),
-                    ui.text(I18n.T("tasks.detailTitle", { id: selected }), { size: 15, weight: "semibold", lineHeight: 20, color: "text-strong", grow: 1 }),
+                    ui.text(I18n.T("tasks.detailTitle", { id: String(selected) }), { size: 15, weight: "semibold", lineHeight: 20, color: "text-strong", grow: 1 }),
                     button(I18n.T("action.refresh"), { key: "task-detail-refresh", icon: "refresh", variant: "ghost", onPress: () => actions.loadTask(selected) }),
                 ]),
                 spinner(I18n.T("loading.task")),
@@ -814,16 +815,25 @@ function tasksView(env) {
         const team = machine.asArray(data.team)
         const activity = machine.asArray(data.activity)
         const facts = taskValueRows(data)
+        const description = machine.taskDescription(data)
         const actionRows = [
             ...(data.hasNative
                 ? [button(I18n.T("tasks.openNative"), { key: "task-native", icon: "arrow-up-right", onPress: () => actions.openTaskNative(selected) })]
                 : []),
+            button(I18n.T("tasks.start"), {
+                key: "task-start",
+                icon: "arrow-right",
+                variant: "primary",
+                disabled: detail.status !== "ready" || machine.integer(data.id) !== selected,
+                onPress: () => actions.startTask(selected),
+            }),
         ]
         return ui.col({ w: "full", gap: 14 }, [
             degradedBanner(detail, () => actions.loadTask(selected), I18n.T("action.retry")),
             ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
                 button(I18n.T("action.back"), { key: "task-back", icon: "arrow-left", variant: "ghost", onPress: () => actions.closeTask() }),
-                ui.text(I18n.T("tasks.taskId", { id: machine.integer(data.id, selected) }), MUTED_GROW),
+                // 编号不是数量，传数字会被本地化组件插入千位分隔符。
+                ui.text(I18n.T("tasks.taskId", { id: String(selected) }), MUTED_GROW),
                 button(I18n.T("action.refresh"), { key: "task-detail-refresh", icon: "refresh", variant: "ghost", onPress: () => actions.loadTask(selected) }),
                 ...actionRows,
             ]),
@@ -835,10 +845,10 @@ function tasksView(env) {
                 wrap: true,
                 w: "full",
             }),
-            ...(data.description
+            ...(description
                 ? [
-                      section(I18n.T("tasks.description"), null, [
-                          ui.text(machine.text(data.description), {
+                      section(I18n.T("tasks.summary"), null, [
+                          ui.text(description, {
                               ...BODY,
                               selectable: true,
                           }),
@@ -1399,6 +1409,7 @@ function extensionsView(env) {
 }
 
 view.renderContent = function (env, compact) {
+    if (!machine.signedIn(env.state.status)) return overviewView(env, compact)
     switch (env.state.tab) {
         case "models":
             return modelsView(env)
@@ -1422,7 +1433,7 @@ view.page = function (env, props, compact) {
     const content = view.renderContent(env, compact)
     const body = ui.col({ w: "full", gap: 16 }, [
         renderHeader(env, compact === true),
-        renderTabs(env),
+        ...(machine.signedIn(env.state.status) ? [renderTabs(env)] : []),
         ui.box({ w: "full", h: 1, fill: "border-weak" }),
         content,
     ])

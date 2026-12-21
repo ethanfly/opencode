@@ -31,9 +31,9 @@ async function createIsolatedEnv(prefix: string) {
     XDG_DATA_HOME: path.join(home, ".local", "share"),
     XDG_CACHE_HOME: path.join(home, ".cache"),
     XDG_STATE_HOME: path.join(home, ".local", "state"),
-    OPENCODE_CONFIG_DIR: path.join(home, ".config", "valimart-harness"),
-    OPENCODE_CONFIG: undefined,
-    OPENCODE_CONFIG_CONTENT: undefined,
+    VALIMART_HARNESS_CONFIG_DIR: path.join(home, ".config", "valimart-harness"),
+    VALIMART_HARNESS_CONFIG: undefined,
+    VALIMART_HARNESS_CONFIG_CONTENT: undefined,
     TMPDIR: temporary,
     ...(process.platform === "win32" ? { USERPROFILE: home, TMP: temporary, TEMP: temporary } : {}),
   }

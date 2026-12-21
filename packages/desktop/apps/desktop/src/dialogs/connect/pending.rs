@@ -182,8 +182,6 @@ pub(super) enum LoadPhase {
 
 pub(super) enum PendingConnectAction {
     OpenConnect { ctx: ActionContext, provider: Option<String>, from_settings: bool, accounts: bool },
-    OpenUsageLimit { ctx: ActionContext, workspace: bool },
-    OpenUnpaid { ctx: ActionContext },
     OpenMcp { ctx: ActionContext },
     ActivateAccount { ctx: ActionContext, provider_name: String, account_id: String, account_label: String },
     ConnectJob { server: ServerKey, server_token: Option<Weak<()>>, job: ConnectJob },
@@ -197,8 +195,6 @@ impl PendingConnectAction {
     pub(super) fn modal_overlay(&self) -> Option<SplitOverlay> {
         match self {
             Self::OpenConnect { .. } => Some(SplitOverlay::Connect),
-            Self::OpenUsageLimit { .. } => Some(SplitOverlay::UsageLimit),
-            Self::OpenUnpaid { .. } => Some(SplitOverlay::Unpaid),
             Self::OpenMcp { .. } => Some(SplitOverlay::Mcp),
             Self::ActivateAccount { .. }
             | Self::ConnectJob { .. }
@@ -212,8 +208,6 @@ impl PendingConnectAction {
     pub(super) fn server(&self) -> &ServerKey {
         match self {
             Self::OpenConnect { ctx, .. }
-            | Self::OpenUsageLimit { ctx, .. }
-            | Self::OpenUnpaid { ctx }
             | Self::OpenMcp { ctx }
             | Self::ActivateAccount { ctx, .. } => &ctx.server,
             Self::ConnectJob { server, .. }
@@ -365,8 +359,6 @@ pub(super) fn settle_failed_nonmodal(s: &mut App, actions: Vec<PendingConnectAct
             }
             PendingConnectAction::ConnectReply { .. }
             | PendingConnectAction::OpenConnect { .. }
-            | PendingConnectAction::OpenUsageLimit { .. }
-            | PendingConnectAction::OpenUnpaid { .. }
             | PendingConnectAction::OpenMcp { .. } => {}
         }
     }
@@ -390,16 +382,6 @@ pub(super) fn replay_actions(s: &mut App, m: ConnectDialogsModule, actions: Vec<
                     (m.open_connect_accounts)(s, id, from_settings, tx);
                 } else {
                     (m.open_connect)(s, provider.as_deref(), from_settings, tx);
-                }
-            }
-            PendingConnectAction::OpenUsageLimit { ctx, workspace } => {
-                if ctx.matches_dialog(s, SplitOverlay::UsageLimit, false) {
-                    let _ = (m.open_usage_limit)(s, workspace, tx);
-                }
-            }
-            PendingConnectAction::OpenUnpaid { ctx } => {
-                if ctx.matches_dialog(s, SplitOverlay::Unpaid, false) {
-                    (m.open_unpaid)(s, tx);
                 }
             }
             PendingConnectAction::OpenMcp { ctx } => {

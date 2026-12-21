@@ -204,7 +204,6 @@ impl App {
         let alternate = mode == SubmitMode::Alternate;
         // Held, not dropped, while the session still opens (`submit.rs`).
         if clear_draft && self.hold_submit(mode) { return; }
-        crate::free_limit::on_send(self);
         if self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
             if clear_draft {
                 self.flush_pending_draft();
@@ -318,11 +317,11 @@ impl App {
                 }
             }
             let resolved = self.picked_choice().1.unwrap_or_else(|| self.selection().model);
-            let loaded = self.composer_ext.pickers.models_loaded();
-            if resolved.id.is_empty() || (loaded && !self.composer_ext.pickers.is_model_available(&resolved)) {
+            // 目录为空或仍指向旧服务时，在清理草稿和移交附件之前停止发送。
+            if resolved.provider != crate::pickers::GATEWAY_PROVIDER || !self.composer_ext.pickers.is_model_available(&resolved) {
                 crate::status_toast::say(
                     self,
-                    opencode_i18n::t!("prompt.toast.modelAgentRequired.title"),
+                    opencode_i18n::t!("dialog.model.select.title"),
                     opencode_i18n::t!("prompt.toast.modelAgentRequired.description"),
                 );
                 return;

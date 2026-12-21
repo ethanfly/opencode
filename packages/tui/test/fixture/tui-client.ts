@@ -180,6 +180,10 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
     if (url.pathname === "/api/experimental/migration/v1") return json({ status: "completed" })
     // The prompt footer reads the routed session's goal from the goal plugin's RPC; no fixture sets one.
     if (url.pathname === "/api/rpc/opencode.goal/get") return json({ output: null })
+    // 工作台插件启动会查询网关状态。未配置时保持与实际首次启动相同的空状态。
+    if (url.pathname === "/api/rpc/valimart.harness/status") {
+      return json({ output: { phase: "needs-origin", gatewayHealth: "unknown", modelCount: 0, noticeCount: 0 } })
+    }
     throw new Error(`unexpected request: ${url.pathname}`)
   }
   fetch.preconnect = () => {}

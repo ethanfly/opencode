@@ -521,17 +521,6 @@ fn page_body(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::Settings
     })
 }
 
-/// Whether plugin `plugin_id` is currently running and contributing a live `SettingsPage` on host
-/// page `page` (such as `"updater"` on `"general"`).
-pub fn has_live_settings_section(app: &App, plugin_id: &str, page: &str) -> bool {
-    rune::Tracked::untracked(&app.plugins).running().any(|(_, p)| {
-        p.manifest.id == plugin_id
-            && p.half.contribs.borrow().settings_pages.iter().any(|s| {
-                s.spec.page.map(|hp| hp.as_str()) == Some(page) && s.f("render").is_some()
-            })
-    })
-}
-
 /// The settings pages plugins add on host page `page` (`general`, `servers`), as sections of
 /// that page (`PluginSettingsSections`). A section draws its own title and list
 /// (`ui.settingsList`), as Desktop's do. Each contributed section sits in its own `region_with`

@@ -28,7 +28,8 @@ function fieldGroup(label, editor, props) {
             editor,
             label,
             w: "full",
-            size: "large",
+            // 任务备注等多行控件不能继承单行框的字符串尺寸，否则宿主会中断绘制。
+            ...(props.multiline ? {} : { size: "large" }),
             ...props,
         }),
     ])
@@ -243,19 +244,20 @@ view.taskAction = function (env) {
     }
     if (current.error) children.push(errorLine(current.error))
     const submitText = current.submitting ? I18n.T("tasks.form.submitting") : I18n.T("tasks.form.submit")
-    return ui.col({ key: "valimart-task-dialog", w: "full", gap: 0, minH: 0 }, [
+    // 内容自适应的弹窗无法给 grow 滚动区分配高度，导致只露出第一个标签。
+    const height = fields.reduce((sum, field) => sum + (field.type === "textarea" || field.type === "multiline" ? 110 : 76), 24)
+    return ui.col({ key: "valimart-task-dialog", w: "full", gap: 0 }, [
         ui.dialogHeader({
             title: machine.text(current.form.label, I18n.T("tasks.form.fallbackTitle")),
-            description: I18n.T("tasks.form.description", { id: current.taskId }),
+            description: I18n.T("tasks.form.description", { id: String(current.taskId) }),
             closeLabel: I18n.T("action.close"),
         }),
         ui.col(
             {
                 key: "valimart-task-form-body",
                 w: "full",
-                grow: 1,
-                minH: 0,
-                maxH: 390,
+                h: Math.min(390, height + (current.error ? 76 : 0)),
+                shrink: true,
                 scrollY: true,
                 px: 16,
                 pb: 12,

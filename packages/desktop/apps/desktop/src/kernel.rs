@@ -241,8 +241,6 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::dictation::DictationFeature);
     b.with_feature(&crate::files::FilesFeature);
     b.with_feature(&crate::find::FindFeature);
-    b.with_feature(&crate::free_limit::FreeLimitFeature);
-    b.with_feature(&crate::go_limit::GoLimitFeature);
     b.with_feature(&crate::location_missing::LocationMissingFeature);
     b.with_feature(&crate::message_nav::HistoryFeature);
     b.with_feature(&crate::queue::InboxFeature);
@@ -396,7 +394,6 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&crate::tabs::pins::PINS);
     b.register_slot(&crate::session_viewed::VIEWING);
     b.register_slot(&crate::view::sidebar::rows::SIDEBAR_TOP_ANCHORS);
-    b.register_slot(&crate::view::home::tip::PROVIDER_TIP);
     b.register_slot(&crate::shell::perf::PERF);
     b.register_slot(&WORKING_STAMP);
     b.register_slot(&DOCK_MORPH_STAMP);

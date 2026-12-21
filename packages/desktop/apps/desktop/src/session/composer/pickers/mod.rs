@@ -91,7 +91,6 @@ impl PickerHost for App {
     }
     fn picker_changed(&mut self, scope: &str) {
         saved::save(self, scope);
-        crate::go_limit::on_model_changed(self, scope);
         if self.picker_scope() == scope {
             crate::attachments::stage_incompatible_audio(self);
         }
@@ -114,10 +113,7 @@ impl PickerHost for App {
             && (session_view::style::narrow() || (kind == Kind::Agent && self.web_touch_composer()))
     }
     fn picker_model_presets(&self) -> bool {
-        // Narrow windows use the drawer. Empty and free-only catalogs keep the connection flow.
-        !self.narrow()
-            && !self.composer_ext.pickers.catalog.models.is_empty()
-            && self.composer_ext.pickers.has_paid_provider()
+        !self.narrow() && !self.composer_ext.pickers.catalog.models.is_empty()
     }
     fn picker_number_hints(&self) -> bool {
         crate::tab_hints::picker_numbers(self)
@@ -188,68 +184,21 @@ impl PickerHost for App {
     fn picker_agent_opening(&mut self, tx: &mut Tx) {
         crate::connect::picker_reads::ensure_active_agents(self, true, tx);
     }
-    /// `+` connects an integration (`select-dialog.tsx:1010-1034`), then the sliders.
     fn model_budget(&self, key: &str) -> Option<(String, bool)> {
         rune::Tracked::untracked(&self.plugins).model_badge(key)
     }
     fn model_budget_left(&self, key: &str) -> Option<f64> {
         rune::Tracked::untracked(&self.plugins).model_budget_left(key)
     }
-    fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo> {
-        let group = opencode_pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
-        let dir = match &*self.route {
-            Route::Session { id, .. } => self.session_untracked(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()),
-            _ => Some(self.draft_dir()).filter(|d| !d.is_empty()),
-        };
-        let creds = self.integrations(dir)?.iter().find(|i| i.id == CONSOLE_INTEGRATION)?.accounts();
-        let active = creds.first()?;
-        let workspace = active.label.clone();
-        let accounts = if active.method == "oauth" {
-            creds
-                .iter()
-                .filter(|c| c.method == "oauth")
-                .map(|c| WorkspaceAccount { id: c.id.clone(), label: c.label.clone() })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Some(WorkspaceHeaderInfo {
-            workspace,
-            accounts,
-            has_go: group.has_go(),
-            go_usage: rune::Tracked::untracked(&self.plugins).go_usage(),
-        })
-    }
-    fn picker_activate_account(&mut self, account_id: &str, label: &str, _tx: &mut Tx) {
-        self.activate_provider_account(opencode_i18n::t!("provider.connect.opencode.name"), account_id, label);
-    }
-    fn picker_connect_opencode(&mut self, accounts: bool, tx: &mut Tx) {
-        self.close_picker(false);
-        if accounts {
-            self.open_connect_accounts(CONSOLE_INTEGRATION, false, tx);
-        } else {
-            self.open_connect(Some(CONSOLE_INTEGRATION), false, tx);
-        }
-    }
-    fn picker_view_usage(&mut self, tx: &mut Tx) {
-        self.close_picker(false);
-        crate::plugin_host::run_command(self, "usage.view", tx);
-    }
     fn picker_now_ms(&self) -> i64 {
         self.now_minute_ms()
     }
 
-    fn picker_model_actions(&self) -> Vec<ModelAction> {
-        vec![ModelAction::Connect, ModelAction::Manage]
-    }
-    fn picker_model_action(&mut self, action: ModelAction, tx: &mut Tx) {
-        if action == ModelAction::Connect {
-            self.open_connect(None, false, tx);
-        }
-    }
     fn picker_open_unpaid(&mut self, tx: &mut Tx) -> bool {
-        crate::connect::open_unpaid(self, tx);
-        true
+        // 空目录只允许回到公司工作台，不能打开上游免费模型和添加提供商对话框。
+        if !self.live() || !self.pickers().catalog.models.is_empty() { return false; }
+        self.picker_model_opening(tx);
+        crate::plugin_host::run_command(self, "valimart.open", tx)
     }
     fn picker_projects(&self) -> Vec<Item> {
         self.projects.iter().map(|p| Item::new(p.id.clone(), p.name.clone()))
@@ -286,6 +235,10 @@ impl App {
             _ => DRAFT,
         };
         if let Some(pick) = pk.selections.get(scope) {
+            if !pk.accepts_selection(&pick.model) {
+                let selected = self.selection();
+                return f(&selected.agent, &selected.model.provider, &selected.model.id, &selected.model.variant);
+            }
             let variant = pk.resolve_variant_ref(
                 &pick.agent,
                 &pick.model.provider,
@@ -302,7 +255,7 @@ impl App {
         };
         let running_agent = running.map_or("", |i| i.agent.as_str());
         let agent = pk.effective_agent(running_agent, self.picker_agent_enabled());
-        if let Some(model) = running.and_then(|i| i.model.as_deref()).filter(|m| !m.id.is_empty()) {
+        if let Some(model) = running.and_then(|i| i.model.as_deref()).filter(|m| pk.accepts_selection(m)) {
             let variant = pk.resolve_variant_ref(
                 agent,
                 &model.provider,

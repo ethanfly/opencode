@@ -64,7 +64,17 @@ Windows `dev-fast.ps1` resolves Bun's executable even for an npm shim and
 defaults to the sibling CLI sources. The desktop's development CLI uses the
 same system certificate trust as the packaged CLI. Both clients use `valimart-harness`
 under the state and config roots, with `service-local.json` for source builds.
-Respect explicit server, channel, config and registration overrides.
+Respect explicit server, channel and registration overrides. User configuration,
+themes, plugin options, plugin folders and WSL service configuration use the
+same product-specific directory. Resolve `VALIMART_HARNESS_CONFIG_DIR`, then
+`$XDG_CONFIG_HOME/valimart-harness`, then `~/.config/valimart-harness`. Empty
+overrides are absent. Do not inherit `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG`
+or `OPENCODE_CONFIG_CONTENT`. Use `VALIMART_HARNESS_CONFIG` and
+`VALIMART_HARNESS_CONFIG_CONTENT` for explicit file and inline options.
+Keep project compatibility and managed policy separate from the user directory.
+Never migrate, merge, delete or write the upstream user directory automatically.
+Check both directories with different plugin and theme fixtures, including a
+legacy environment override, and verify the selected configuration on restart.
 
 ```text
 Desktop draft / TUI prompt → configure(origin) → server plugin → anonymous probe

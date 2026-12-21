@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(unix)]
 use std::sync::OnceLock;
 #[cfg(unix)]
@@ -152,19 +152,6 @@ fn apply_loopback_no_proxy(env: &mut BTreeMap<String, String>) {
     env.insert("no_proxy".into(), joined);
 }
 
-/// Resolves the CLI's config directory (`packages/desktop/src/main/service/service-options.ts:50-52`,
-/// `opencode#70010`): `OPENCODE_CONFIG_DIR`, else `<XDG_CONFIG_HOME || <home>/.config>/valimart-harness`.
-fn config_dir_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    if let Some(custom) = var("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(custom));
-    }
-    let base = var("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| rune::dirs::home_from(&var).map(|home| home.join(".config")))?;
-    Some(base.join(opencode_kit::local_service::SERVICE_DIR))
-}
-
 #[derive(serde::Deserialize)]
 struct SavedServiceConfig {
     #[serde(default)]
@@ -180,7 +167,7 @@ pub(super) fn saved_service_env(
     base_env: &BTreeMap<String, String>,
 ) -> Option<BTreeMap<String, String>> {
     let name = registration.file_name()?;
-    let config_dir = config_dir_with(|key| lookup_env(Some(base_env), key))?;
+    let config_dir = opencode_kit::local_service::config_dir(|key| lookup_env(Some(base_env), key))?;
     let text = std::fs::read_to_string(config_dir.join(name)).ok()?;
     let mut saved = serde_json::from_str::<SavedServiceConfig>(&text).ok()?.env?;
     // Like the CLI, keep the state directory Desktop looks in: a saved one would move the

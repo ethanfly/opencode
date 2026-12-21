@@ -142,6 +142,7 @@ export function createModelPreferenceRepository(filePath: string) {
 
   return {
     load,
+    flush: () => pending,
     addRecent(model: ModelPreferenceModel) {
       return update((current) => ({ recent: recentModels(model, current.recent) }))
     },

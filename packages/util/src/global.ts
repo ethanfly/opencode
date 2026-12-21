@@ -75,9 +75,14 @@ const acquire = (input: Partial<Interface>) =>
     return Service.of({ ...service, tmp: input.tmp ?? canonicalTmp })
   })
 
+// 独立解析用户配置，避免继承另一份客户端设置的 OPENCODE_CONFIG_DIR。
+export function configDirectory(env: NodeJS.ProcessEnv = process.env) {
+  return env.VALIMART_HARNESS_CONFIG_DIR || Path.config
+}
+
 const layer = Layer.effect(
   Service,
-  Effect.suspend(() => acquire({ config: process.env.OPENCODE_CONFIG_DIR ?? Path.config })),
+  Effect.suspend(() => acquire({ config: configDirectory() })),
 )
 
 export const node = makeGlobalNode({ service: Service, layer: layer, deps: [] })

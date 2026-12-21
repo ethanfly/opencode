@@ -75,10 +75,8 @@ fn error_open(s: &mut App, tx: &mut Play<App>) {
             3 => json!({ "type": "provider.go-limit", "message": "Go limit reached", "retryAfterMs": 3 * 86_400_000 }),
             4 => json!({ "type": "provider.budget-limit", "message": "Budget reached", "response": { "body": body } }),
             5 => json!({ "type": "provider.model-budget-limit", "message": "Budget reached", "response": { "body": body } }),
-            7 => crate::go_limit::go_access_error("ended", None, None, ("renew", "/go?comeback=1")),
-            8 => crate::go_limit::go_access_error("lapsed", Some("go-teams"), None, ("pay", "/go?pay=next-month")),
-            9 => crate::go_limit::go_access_error("paused", None, Some("2027-01-10T00:00:00.000Z"), ("resume", "/go?resume=1")),
-            10 => crate::go_limit::go_limit_error("5 hour", "Go limit reached", Some(("extra_usage", "/go?use_balance=1")), Some(("upgrade", "/go?upgrade=1"))),
+            7..=9 => json!({ "type": "provider.go-access", "message": "Unavailable model" }),
+            10 => json!({ "type": "provider.go-limit", "message": "Unavailable model" }),
             _ => json!({ "type": "provider.free-limit", "message": "Free limit reached" }),
         };
         tx.after(0.4, move |s, tx| fail(s, error.clone(), tx));

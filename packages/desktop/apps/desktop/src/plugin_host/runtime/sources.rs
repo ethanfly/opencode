@@ -418,6 +418,13 @@ fn embedded_builtins() -> &'static [EmbeddedBuiltin] {
 /// The built-ins: the copies built into the binary, after (in a debug build) the repository's
 /// folders, so saving one reloads it. A release build reads no file here.
 pub fn builtins() -> Vec<Found> {
+    // 上游用量和发布公告插件只适用于公共服务，员工用量由公司工作台提供。
+    let mut plugins = bundled_plugins();
+    plugins.retain(|plugin| !matches!(plugin.manifest.id.as_str(), "usage" | "updater"));
+    plugins
+}
+
+fn bundled_plugins() -> Vec<Found> {
     #[cfg(disk_builtins)]
     {
         opencode_plugin_runtime::sources::scan(Tier::Bundled, disk::root())
@@ -448,6 +455,7 @@ pub fn builtins() -> Vec<Found> {
 /// Looks up a single built-in plugin by manifest `id`, preferring the repository folder in debug
 /// builds and cloning only the matched cached embedded manifest otherwise.
 pub fn builtin_by_id(id: &str) -> Option<Found> {
+    if matches!(id, "usage" | "updater") { return None; }
     #[cfg(disk_builtins)]
     {
         read_dir_builtin(disk::root(), id).or_else(|| {
@@ -490,17 +498,9 @@ pub fn scan_roots() -> Vec<(Tier, PathBuf)> {
         }
         if let Some(data) = (env.data_dir)() {
             push(Tier::User, data.join("plugins"));
-            if let Some(parent) = data.parent() {
-                push(Tier::User, parent.join("rune-opencode").join("plugins"));
-            }
         }
-        if let Some(cfg_dir) = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
-            push(Tier::User, PathBuf::from(cfg_dir).join("plugins"));
-        } else {
-            let home = (env.home_dir)();
-            if !home.is_empty() {
-                push(Tier::User, PathBuf::from(home).join(".config").join("opencode").join("plugins"));
-            }
+        if let Some(dir) = opencode_kit::local_service::config_dir(|key| std::env::var_os(key)) {
+            push(Tier::User, dir.join("plugins"));
         }
         tiers
     }

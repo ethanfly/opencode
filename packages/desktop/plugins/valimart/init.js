@@ -92,7 +92,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function pageVersion() {
-        if (state.tab === "overview") return env.version(editors.origin)
+        if (state.tab === "overview" || !machine.signedIn(state.status)) return env.version(editors.origin)
         if (state.tab === "memory") return env.version(editors.memoryQuery, editors.memoryNote)
         return env.version()
     }
@@ -122,9 +122,6 @@ module.exports = plugin.defineWindow((ctx) => {
     })
     editors.memoryQuery.Submitted.Connect((text) => {
         void actions.loadMemory(text)
-    })
-    editors.memoryNote.Changed.Connect(() => {
-        changed.Fire()
     })
     editors.bindingAccount.Submitted.Connect(() => {
         void actions.submitBinding()
@@ -185,6 +182,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function clearEmployeeProjection() {
+        actions.cancelTaskDraft()
         cancelRemotes()
         state.selectedTaskId = null
         state.taskPage = 1
@@ -204,6 +202,10 @@ module.exports = plugin.defineWindow((ctx) => {
             state.statusRequest = "unavailable"
             fire()
             return
+        }
+        if (machine.signedIn(previous) && machine.signedIn(next) &&
+            (previous.gatewayOrigin !== next.gatewayOrigin || previous.employee?.employeeId !== next.employee?.employeeId)) {
+            clearEmployeeProjection()
         }
         state.status = next
         state.statusRequest = "ready"
@@ -538,6 +540,7 @@ module.exports = plugin.defineWindow((ctx) => {
     actions.openTask = (id) => {
         const taskId = machine.integer(id, 0)
         if (taskId <= 0) return
+        actions.cancelTaskDraft()
         state.selectedTaskId = taskId
         state.remotes.taskDetail = machine.idle()
         fire()
@@ -550,6 +553,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     actions.closeTask = () => {
+        actions.cancelTaskDraft()
         state.selectedTaskId = null
         remoteSeq.taskDetail = (remoteSeq.taskDetail || 0) + 1
         state.remotes.taskDetail = machine.idle()
@@ -774,7 +778,8 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function ensureTab(tab, force) {
-        if (disposed) return
+        // 退出时远程内容已清空，继续读取员工页会永久停留在等待状态。
+        if (disposed || !machine.signedIn(state.status)) return
         if (tab === "models" && (force || state.remotes.models.status === "idle")) void actions.loadModels()
         else if (tab === "memory") {
             if (force || state.remotes.memory.status === "idle") void actions.loadMemory(state.memoryQuery)
@@ -829,6 +834,7 @@ module.exports = plugin.defineWindow((ctx) => {
             if (connected) void actions.refreshStatus(true)
             else {
                 statusSeq += 1
+                actions.cancelTaskDraft()
                 state.statusRequest = "unavailable"
                 fire()
             }
@@ -1011,6 +1017,8 @@ module.exports = plugin.defineWindow((ctx) => {
             renderView.Memo("valimart-login-dialog", env.version(editors.account, editors.password), () => getDialogs().login(env)),
         onDismiss: cleanupLoginDismiss,
     })
+
+    require("./task-draft")(ctx, env, { Server, Dialog, Layout, Toast })
 
     ctx.AddDialog({
         id: "task-action",

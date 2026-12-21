@@ -59,8 +59,7 @@ impl Page {
     /// which is Extensions' Plugins tab now.
     pub fn parse(id: &str) -> Page {
         match id {
-            "providers" => Page::Providers,
-            "models" => Page::Models,
+            "providers" | "models" => Page::Models,
             "roles" => Page::Roles,
             "secrets" => Page::Secrets,
             "extensions" | "plugins" => Page::Extensions,

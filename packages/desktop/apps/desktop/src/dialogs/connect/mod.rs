@@ -13,9 +13,9 @@ pub(crate) mod split;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use qr::{QrDecoderState, cancel_qr_scan, decode_qr_rgba, qr_decoder_state, request_qr_decoder};
-pub(crate) use split::{CONNECT_SPLIT, has_pending_modal, is_loading_connect_modal, open_unpaid};
+pub(crate) use split::{CONNECT_SPLIT, has_pending_modal, is_loading_connect_modal};
 
-use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::integration::Integration;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
@@ -452,8 +452,6 @@ impl App {
         self.forget_server_jobs(key);
         self.forget_server_permission_sent(key);
         crate::notifications::forget_server(self, key);
-        crate::free_limit::forget_server(self, key);
-        crate::go_limit::forget_server(self, key);
         crate::location_missing::forget_server(self, key);
         crate::start_location::forget_server(self, key);
         crate::line_comments::forget_server(self, key, permanent, tx);
@@ -491,19 +489,6 @@ impl App {
     }
 }
 
-/// Handles `session.step.failed` ChatGPT usage-limit errors (`usage-exceeded-dialogs.tsx:145-154`,
-/// `#64926`): opens the personal dialog for `provider.chatgpt-limit` (including older servers) and
-/// the Business workspace-admin variant for `provider.chatgpt-workspace-limit`.
-pub(crate) fn on_step_failed(s: &mut App, data: &Value) -> bool {
-    if s.settings_open() || !s.kernel.overlays.is_empty() { return false; }
-    let workspace = match data["error"]["type"].as_str() {
-        Some("provider.chatgpt-limit") => false,
-        Some("provider.chatgpt-workspace-limit") => true,
-        _ => return false,
-    };
-    split::open_usage_limit_deferred(s, workspace)
-}
-
 /// Kernel feature registration for the Connect provider and ChatGPT plan welcome dialogs.
 pub struct ConnectFeature;
 
@@ -529,17 +514,6 @@ impl Feature<App> for ConnectFeature {
             s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT).set_waker(w);
         });
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "connect.split", |s, _, tx| split::poll(s, tx));
-        builder.add_command(
-            CommandEntry::<App>::from_key(
-                "provider.connect",
-                opencode_i18n::key!("command.provider.connect"),
-                crate::commands::order::PROVIDER_CONNECT,
-                |s, tx| s.open_connect(None, false, tx),
-            )
-            .describe(opencode_i18n::key!("command.provider.connect.description"))
-            .slash("connect")
-            .when(App::has_composer),
-        );
         builder.register_overlay(
             dialog_overlay!(OVERLAY_ID, crate::message_nav::JUMP_OVERLAY_ID, SplitOverlay::Connect)
                 .with_key(|s, ev, tx| split::key_connect(s, ev, tx)),

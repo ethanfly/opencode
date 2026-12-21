@@ -12,10 +12,11 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use opencode_kernel::Slot;
+use opencode_ui::provider_mark::VALIMART as PETAL;
 use rune::machine::Effects;
 use rune::time::Instant;
 use rune::{
-    Anim, Color, Cx, Direction, Easing, El, Icon, LineCap, LineJoin, Path, Shape, StrokeStyle,
+    Anim, Color, Cx, Direction, Easing, El, LineCap, LineJoin, Path, Shape, StrokeStyle,
     Transition, Tx, canvas, el,
 };
 
@@ -38,13 +39,6 @@ const DRAW_STEP_INTERVAL: Duration = Duration::from_millis(16);
 
 const WORDMARK_VIEW_W: f32 = 234.0;
 const WORDMARK_VIEW_H: f32 = 42.0;
-
-/// The Valimart petal mark shown above the splash wordmark.
-static PETAL: Icon = Icon {
-    name: "splash-valimart-petal",
-    view: 64.0,
-    body: include_str!("../../../../../features/settings/assets/valimart-petal.svg.body"),
-};
 
 /// Exact 8-path `234×42` VALIMART wordmark outline, matching `features/egg/src/view.rs::logo_at`'s
 /// integer `78×14` pitch grid vertex-for-vertex so the splash outline and New Session wordmark

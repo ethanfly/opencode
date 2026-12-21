@@ -160,6 +160,27 @@ machine.taskInitialValues = (form) => {
     return values
 }
 
+// 禅道可能返回富文本。详情与草稿共用纯文本，保留段落及代码里的比较符号。
+machine.taskDescription = (task) => machine.text(task.description)
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(?:br\b[^>]*|\/(?:p|div|li|h[1-6]|tr))>/gi, "\n")
+    .replace(/<\/?(?:p|div|ul|ol|li|h[1-6]|span|b|strong|em|i|a|img|code|pre|table|td|tr|tbody|blockquote)\b[^>]*>/gi, "")
+    .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")
+    .replace(/\n{3,}/g, "\n\n").trim()
+
+machine.taskPrompt = (task, I18n) => {
+    const id = I18n.T("tasks.taskId", { id: String(task.id) })
+    const facts = []
+    for (const fact of machine.asArray(task.facts)) {
+        const label = machine.text(fact?.label).trim()
+        const value = machine.text(fact?.value).trim()
+        if (label && value && value !== "—" && value !== "0000-00-00 00:00:00") facts.push(`- ${label} · ${value}`)
+    }
+    return [`${id}  ${machine.text(task.title, I18n.T("tasks.untitled"))}`, machine.taskDescription(task), facts.join("\n")]
+        .filter(Boolean).join("\n\n")
+}
+
 machine.validateTask = (form, values) => {
     const fields = machine.asArray(form && form.fields)
     for (const field of fields) {

@@ -25,6 +25,8 @@ pub mod hover;
 mod items_cache;
 pub mod knobs;
 pub mod manage;
+pub const GATEWAY_PROVIDER: &str = "valimart";
+
 pub use opencode_ui::provider_mark as mark;
 pub mod menu;
 mod order;
@@ -691,6 +693,11 @@ impl Pickers {
     #[inline]
     pub fn models_loaded(&self) -> bool {
         self.catalog.models_loaded
+    }
+
+    /// 旧会话可能保存公共模型，目录加载后还要排除已被网关下架的模型。
+    pub fn accepts_selection(&self, model: &ModelRef) -> bool {
+        !model.id.is_empty() && model.provider == GATEWAY_PROVIDER && (!self.models_loaded() || self.is_model_available(model))
     }
 
     /// Whether `m` is currently listed in the loaded catalog for a connected provider.

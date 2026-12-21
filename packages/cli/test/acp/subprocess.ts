@@ -83,8 +83,8 @@ export async function createAcpFixture(
       const acp = spawnAcp({
         env: isolatedEnv(root, {
           USERPROFILE: root,
-          OPENCODE_CONFIG: undefined,
-          OPENCODE_CONFIG_CONTENT: undefined,
+          VALIMART_HARNESS_CONFIG: undefined,
+          VALIMART_HARNESS_CONFIG_CONTENT: undefined,
           OPENCODE_DISABLE_AUTOUPDATE: "true",
           OPENCODE_MODELS_PATH: models,
           // The scripted model calls read and shell directly, which full_codemode moves inside execute.

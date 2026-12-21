@@ -1,7 +1,7 @@
 //! Host-level metadata and state for Contract 1.15 `App` & `Workspace` features:
 //! - Window visibility state machine (`App.VisibilityChanged`) stored in an `opencode_kernel::Slot`
 //! - Memoized per-plugin `PluginDataDir` (`<data>/plugin-data/<id>`) and random-suffixed `0700` `TempDir`
-//! - Cached `App:PluginOptions()` from `/api/config` + local `opencode.json` / `opencode.jsonc`
+//! - Cached `App:PluginOptions()` from `/api/config` + local `valimart-harness.json` / `valimart-harness.jsonc`
 //! - `App:SetBadge(count?)` keyed per `(half_token, vm)` feeding `windows::taskbar`
 //! - Process-wide `App.HostWindowClosed` and `Workspace.Removed` event rings
 
@@ -359,7 +359,7 @@ pub fn workspace_removed_since(after_seq: u64) -> (u64, Vec<(String, String)>) {
     })
 }
 
-// ── Plugin options from opencode.json / /api/config ──────────────────────────────────────────────
+// ── Plugin options from valimart-harness.json / /api/config ──────────────────────────────────────────────
 
 #[derive(Default)]
 struct ServerOptions {
@@ -382,7 +382,7 @@ static LOCAL_OPTIONS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 #[cfg(not(target_arch = "wasm32"))]
 static LOCAL_OPTIONS: Mutex<Option<CachedLocalOptions>> = Mutex::new(None);
 
-/// Marks cached local `opencode.json` plugin options stale so the next read re-checks file mtimes.
+/// Marks cached local `valimart-harness.json` plugin options stale so the next read re-checks file mtimes.
 pub fn invalidate_local_options() {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -455,7 +455,7 @@ pub fn update_from_config_str(content_id: u64, raw: &str) {
     guard.content_id = content_id;
 }
 
-/// Returns the user-configured options object for `plugin_id` from cached `opencode.json` +
+/// Returns the user-configured options object for `plugin_id` from cached `valimart-harness.json` +
 /// `/api/config`, or an empty JSON object `{}` when none are configured (zero disk I/O after
 /// first read).
 pub fn plugin_options(plugin_id: &str) -> Value {
@@ -549,27 +549,16 @@ fn merge_into(out: &mut BTreeMap<String, Value>, id: &str, val: &Value) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn local_option_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(cfg_dir) = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        dirs.push(PathBuf::from(cfg_dir));
-    }
-    let home = crate::dirs::home();
-    if !home.is_empty() {
-        dirs.push(PathBuf::from(&home).join(".config").join("opencode"));
-    }
-    if let Some(cfg) = crate::dirs::config() {
-        dirs.push(cfg);
-    }
-    dirs
+fn local_option_dir() -> Option<PathBuf> {
+    opencode_kit::local_service::config_dir(|key| std::env::var_os(key))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn local_options_stamp() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
-    for dir in local_option_dirs() {
-        for name in ["opencode.json", "opencode.jsonc"] {
+    if let Some(dir) = local_option_dir() {
+        for name in ["valimart-harness.json", "valimart-harness.jsonc"] {
             let path = dir.join(name);
             path.hash(&mut h);
             if let Ok(meta) = std::fs::metadata(&path) {
@@ -591,8 +580,8 @@ fn local_options_stamp() -> u64 {
 #[cfg(not(target_arch = "wasm32"))]
 fn load_all_local_options() -> BTreeMap<String, Value> {
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
-    for dir in local_option_dirs() {
-        for name in ["opencode.json", "opencode.jsonc"] {
+    if let Some(dir) = local_option_dir() {
+        for name in ["valimart-harness.json", "valimart-harness.jsonc"] {
             let path = dir.join(name);
             let Ok(raw) = std::fs::read_to_string(&path) else { continue };
             let stripped = strip_jsonc(&raw);

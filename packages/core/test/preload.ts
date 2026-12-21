@@ -20,10 +20,10 @@ if (!process.env.OPENCODE_TEST_HOME) {
   process.env.XDG_DATA_HOME = path.join(home, ".local", "share")
   process.env.XDG_CACHE_HOME = path.join(home, ".cache")
   process.env.XDG_STATE_HOME = path.join(home, ".local", "state")
-  process.env.OPENCODE_CONFIG_DIR = path.join(home, ".config", "valimart-harness")
+  process.env.VALIMART_HARNESS_CONFIG_DIR = path.join(home, ".config", "valimart-harness")
   for (const name of Object.keys(process.env).filter(leaksCredentials)) delete process.env[name]
-  delete process.env.OPENCODE_CONFIG
-  delete process.env.OPENCODE_CONFIG_CONTENT
+  delete process.env.VALIMART_HARNESS_CONFIG
+  delete process.env.VALIMART_HARNESS_CONFIG_CONTENT
   process.env.TMPDIR = temporary
   // Bun reads HOME once at startup, so os.homedir() would still return the real home.
   os.homedir = () => home

@@ -10,6 +10,7 @@ use opencode_i18n::t;
 use rune::{Cursor, El, Icon, Link, LinkPaint, TextStyle, Tx, col, el, icon, row, text};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
+use opencode_ui::provider_mark::VALIMART as PETAL;
 use opencode_ui::virtual_key::{format_u64, with_stack_key_parts};
 
 pub use self::notices::{NoticesState, close as close_notices, dialog as notices_dialog};
@@ -19,7 +20,6 @@ use crate::host::SettingsHost;
 const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
 static LEGAL: Icon = Icon { name: "about-legal", view: 91.0, body: include_str!("../../assets/legal.svg.body") };
-static PETAL: Icon = Icon { name: "about-valimart-petal", view: 64.0, body: include_str!("../../assets/valimart-petal.svg.body") };
 
 fn copy_version(host: &mut dyn SettingsHost, value: &str, tx: &mut Tx) {
     tx.copy(value.to_owned());

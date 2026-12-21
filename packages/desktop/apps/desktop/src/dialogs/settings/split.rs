@@ -26,7 +26,6 @@ use session_view::palette::Pal;
 use super::{
     SETTINGS_PAGES, SETTINGS_SCREEN, before_settings_open_app,
     on_toggle_settings_opened_app, restore_focus_after_settings_close_app, trace_about_wordmark,
-    updater_fallback,
 };
 use crate::jobs::Apply;
 use crate::palette::kit;
@@ -261,11 +260,7 @@ fn plugin_page_view_impl(s: &App, p: &Pal, id: &str) -> Option<(String, String, 
 }
 
 fn plugin_sections_for_page_impl(s: &App, p: &Pal, page_id: &str) -> Vec<El> {
-    let mut sections = crate::plugin_host::settings_pages(s, p, page_id);
-    if page_id == "general" {
-        updater_fallback::maybe_push(s, p, &mut sections);
-    }
-    sections
+    crate::plugin_host::settings_pages(s, p, page_id)
 }
 
 fn about_info_impl(s: &App) -> AboutInfo {

@@ -273,7 +273,7 @@ pub trait PickerHost: Sized + 'static {
         let pk = self.pickers();
         let info = self.picker_running();
         let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), self.picker_agent_enabled()).to_owned();
-        if let Some(model) = info.map(|i| i.model).filter(|m| !m.id.is_empty()) {
+        if let Some(model) = info.map(|i| i.model).filter(|m| pk.accepts_selection(m)) {
             return self.with_inherited(Selection { model, agent, effort: Effort::Chosen });
         }
         let model = pk
@@ -290,7 +290,8 @@ pub trait PickerHost: Sized + 'static {
 
     fn selection(&self) -> Selection {
         match self.pickers().selections.get(&self.picker_scope()) {
-            Some(pick) => self.with_inherited(pick.clone()),
+            Some(pick) if self.pickers().accepts_selection(&pick.model) => self.with_inherited(pick.clone()),
+            Some(pick) => self.with_inherited(Selection { agent: pick.agent.clone(), model: self.picker_fallback_model().unwrap_or_default(), effort: Effort::Inherited }),
             None => self.durable(),
         }
     }
@@ -321,7 +322,9 @@ pub trait PickerHost: Sized + 'static {
         if let Some((id, info)) = self.picker_subagent() {
             let picked = self.pickers().selections.get(&id);
             let agent = picked.map(|p| p.agent.clone()).unwrap_or(info.agent);
-            let model = picked.map(|p| p.model.clone()).unwrap_or(info.model);
+            let model = picked.map(|p| p.model.clone()).filter(|m| self.pickers().accepts_selection(m))
+                .or_else(|| self.pickers().accepts_selection(&info.model).then_some(info.model))
+                .or_else(|| self.picker_fallback_model()).unwrap_or_default();
             return (Some(agent).filter(|a| !a.is_empty()), Some(model).filter(|m| !m.id.is_empty()));
         }
         let scope = self.picker_scope();
