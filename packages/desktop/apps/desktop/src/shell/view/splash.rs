@@ -15,7 +15,7 @@ use opencode_kernel::Slot;
 use rune::machine::Effects;
 use rune::time::Instant;
 use rune::{
-    Anim, Color, Cx, Direction, Easing, El, LineCap, LineJoin, Path, Shape, StrokeStyle,
+    Anim, Color, Cx, Direction, Easing, El, Icon, LineCap, LineJoin, Path, Shape, StrokeStyle,
     Transition, Tx, canvas, el,
 };
 
@@ -39,18 +39,25 @@ const DRAW_STEP_INTERVAL: Duration = Duration::from_millis(16);
 const WORDMARK_VIEW_W: f32 = 234.0;
 const WORDMARK_VIEW_H: f32 = 42.0;
 
-/// Exact 8-path `234×42` OpenCode wordmark outline (`packages/app/src/new-session/wordmark.tsx:16-67`),
-/// matching `features/egg/src/view.rs::logo_at`'s integer `78×14` pitch grid vertex-for-vertex so the
-/// splash outline and New Session wordmark overlap with zero sub-pixel shift.
+/// The Valimart petal mark shown above the splash wordmark.
+static PETAL: Icon = Icon {
+    name: "splash-valimart-petal",
+    view: 64.0,
+    body: include_str!("../../../../../features/settings/assets/valimart-petal.svg.body"),
+};
+
+/// Exact 8-path `234×42` VALIMART wordmark outline, matching `features/egg/src/view.rs::logo_at`'s
+/// integer `78×14` pitch grid vertex-for-vertex so the splash outline and New Session wordmark
+/// overlap with zero sub-pixel shift.
 const WORDMARK_PATHS: [&str; 8] = [
-    "M18 12H6V30H18V12ZM24 36H0V6H24V36Z",
-    "M36 30H48V12H36V30ZM54 36H36V42H30V6H54V36Z",
-    "M84 24H66V30H84V36H60V6H84V24ZM66 18H78V12H66V18Z",
-    "M108 12H96V36H90V6H108V12ZM114 36H108V12H114V36Z",
-    "M144 12H126V30H144V36H120V6H144V12Z",
-    "M168 12H156V30H168V12ZM174 36H150V6H174V36Z",
-    "M198 12H186V30H198V12ZM204 36H180V6H198V0H204V36Z",
-    "M216 12V18H228V12H216ZM234 24H216V30H234V36H210V6H234V24Z",
+    "M0 6H6V36H0V6ZM18 6H24V36H18V6ZM6 36H18V42H6V36Z",
+    "M36 6H48V12H36V6ZM30 12H36V24H30V12ZM48 12H54V24H48V12ZM30 24H54V30H30V24ZM30 30H36V42H30V30ZM48 30H54V42H48V30Z",
+    "M60 6H66V36H60V6ZM60 36H84V42H60V36Z",
+    "M90 6H114V12H90V6ZM96 12H108V36H96V12ZM90 36H114V42H90V36Z",
+    "M120 6H126V12H120V6ZM138 6H144V12H138V6ZM120 12H144V24H120V12ZM120 24H126V42H120V24ZM138 24H144V42H138V24Z",
+    "M156 6H168V12H156V6ZM150 12H156V24H150V12ZM168 12H174V24H168V12ZM150 24H174V30H150V24ZM150 30H156V42H150V30ZM168 30H174V42H168V30Z",
+    "M180 6H198V12H180V6ZM180 12H186V24H180V12ZM198 12H204V24H198V12ZM180 24H198V30H180V24ZM180 30H186V42H180V30ZM198 30H204V42H198V30Z",
+    "M210 6H234V12H210V6ZM216 12H228V42H216V12Z",
 ];
 
 fn wordmark_paths() -> &'static [Path; 8] {
@@ -523,6 +530,18 @@ pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>, safe: [f32; 4], reduced_motio
     let (main, [mark_x, mark_y, mark_w, mark_h]) = wordmark_rect(s, cx, safe);
 
     let stroke = p.icon_faint.alpha(p.icon_faint.a * 0.5);
+    let petal_size = (mark_h * 1.5).clamp(28.0, 56.0);
+    let petal = (mark_w > 0.0 && mark_h > 0.0).then(|| {
+        el().key("first-launch-splash-petal")
+            .absolute(
+                mark_x + (mark_w - petal_size) / 2.0,
+                (mark_y - petal_size - 18.0).max(top_pad + 8.0),
+            )
+            .size(petal_size, petal_size)
+            .dir(Direction::Ltr)
+            .unmirrored()
+            .child(rune::icon(&PETAL, petal_size))
+    });
     let mark = (mark_w > 0.0 && mark_h > 0.0).then(|| {
         // Match `main-content`'s `.paint_contained(main)` so fractional-DPI pixel snapping aligns
         // the splash outline with `draft.rs` / `egg::view::wordmark` to 0 px.
@@ -557,6 +576,7 @@ pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>, safe: [f32; 4], reduced_motio
                 .window_drag_thresholded()
                 .unmirrored()
         }))
+        .children(petal)
         .children(mark);
     if fading {
         overlay = overlay.inert();

@@ -8,8 +8,6 @@ use opencode_ui::keymap::Section as KeymapSection;
 use rune::{Chord, Keybind};
 
 use super::build_version;
-use crate::pages;
-
 /// One connected or available provider row in Settings › Providers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderRow {
@@ -131,7 +129,7 @@ impl Default for AboutInfo {
     fn default() -> Self {
         Self {
             version: build_version().to_owned(),
-            other_contributors: pages::about::FALLBACK_OTHERS,
+            other_contributors: 0,
         }
     }
 }

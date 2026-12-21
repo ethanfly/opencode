@@ -20,6 +20,12 @@ The source product identity is:
 - Legacy OpenCode config names are accepted for upgrade compatibility, but Valimart
   writes and reports the Valimart canonical names.
 
+The Rust/Rune desktop client (and its Web/PWA build) also uses the Valimart
+display brand on every visible surface: window titles, petal icons, the
+`VALIMART` wordmark, About page and help links. Internal crate names, app IDs,
+data directories and CLI/config compatibility identifiers remain upstream so
+existing installs upgrade in place. See `10-desktop-brand.md`.
+
 ## Migrated 4.0 capability matrix
 
 | Capability | OpenCode integration | Owner | Acceptance |

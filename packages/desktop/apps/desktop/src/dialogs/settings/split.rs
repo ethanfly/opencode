@@ -24,7 +24,7 @@ use rune_kit::ButtonVariant;
 use session_view::palette::Pal;
 
 use super::{
-    SETTINGS_PAGES, SETTINGS_SCREEN, about_other_contributors, before_settings_open_app,
+    SETTINGS_PAGES, SETTINGS_SCREEN, before_settings_open_app,
     on_toggle_settings_opened_app, restore_focus_after_settings_close_app, trace_about_wordmark,
     updater_fallback,
 };
@@ -269,7 +269,7 @@ fn plugin_sections_for_page_impl(s: &App, p: &Pal, page_id: &str) -> Vec<El> {
 }
 
 fn about_info_impl(s: &App) -> AboutInfo {
-    AboutInfo { version: crate::updater::display_version(s), other_contributors: about_other_contributors(s) }
+    AboutInfo { version: crate::updater::display_version(s), other_contributors: 0 }
 }
 
 fn spawn_job_impl(s: &mut App, job: SettingsJob) {

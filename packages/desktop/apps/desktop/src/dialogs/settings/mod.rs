@@ -15,8 +15,6 @@ pub(crate) use split::{
     split_needs_poll, sync_appearance_fields,
 };
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use opencode_kit::integration::{Integration, McpServer};
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
@@ -65,52 +63,9 @@ fn make_server_entry(
     ServerEntry { key, name, kind, connection, health, availability }
 }
 
-static ABOUT_OTHERS: AtomicU32 = AtomicU32::new(0);
-static ABOUT_ASKED: std::sync::Once = std::sync::Once::new();
-
-/// Current asynchronously fetched About contributor count (0 before the fetch finishes).
+/// About no longer lists upstream contributors; kept as a stable zero for the page's poll stamp.
 pub(crate) fn about_others() -> u32 {
-    ABOUT_OTHERS.load(Ordering::Relaxed)
-}
-
-/// The contributors past the 16 credited, as GitHub's contributor list's last page says.
-pub(super) fn about_other_contributors(s: &App) -> u32 {
-    if !crate::headless() {
-        ABOUT_ASKED.call_once(|| {
-            let waker = (*s.waker).clone();
-            opencode_kit::async_task::spawn_async("about-contributors", async move {
-                let agent = net_trust::build_agent(net_trust::agent_config().build());
-                let req = agent
-                    .get("https://api.github.com/repos/anomalyco/opencode/contributors?anon=1&per_page=1")
-                    .header("Accept", "application/vnd.github+json")
-                    .header("X-GitHub-Api-Version", "2022-11-28");
-                #[cfg(target_arch = "wasm32")]
-                let resp = req.call_async().await;
-                #[cfg(not(target_arch = "wasm32"))]
-                let resp = req.call();
-                let link = resp
-                    .ok()
-                    .and_then(|r| r.headers().get("link").and_then(|v| v.to_str().ok()).map(str::to_owned));
-                let writers = pages::about::WRITERS_COUNT;
-                let total = link.as_deref().and_then(last_page).filter(|n| *n > writers);
-                ABOUT_OTHERS.store(total.map_or(pages::about::FALLBACK_OTHERS, |n| n - writers), Ordering::Relaxed);
-                if let Some(w) = waker {
-                    w();
-                }
-            })
-            .ok();
-        });
-    }
-    match ABOUT_OTHERS.load(Ordering::Relaxed) {
-        0 => pages::about::FALLBACK_OTHERS,
-        n => n,
-    }
-}
-
-fn last_page(link: &str) -> Option<u32> {
-    let last = link.split(',').find(|l| l.contains("rel=\"last\""))?;
-    let at = last.find("page=")? + 5;
-    last[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+    0
 }
 
 /// `--about-trace <file>` (proof runs): records wordmark letters on each tick while moving.

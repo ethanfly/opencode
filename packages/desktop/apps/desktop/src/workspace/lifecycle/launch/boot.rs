@@ -105,12 +105,12 @@ pub fn unwind_check_if_asked() {
     std::process::exit(if caught && alone && dropped == 34 { 0 } else { 1 });
 }
 
-/// Window title (`"OpenCode"` on stable, `"OpenCode Dev"` on dev/local, or `OPENCODE_RUNE_WINDOW_TITLE`).
+/// Window title (`"Valimart Harness"` on stable, `"Valimart Harness Dev"` on dev/local, or `OPENCODE_RUNE_WINDOW_TITLE`).
 pub fn window_title() -> &'static str {
     #[cfg(not(target_arch = "wasm32"))]
     let fallback = win_install::default_name(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"));
     #[cfg(target_arch = "wasm32")]
-    let fallback = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") { Some("stable") => "OpenCode", Some("beta") => "OpenCode (Rune) Beta", _ => "OpenCode Dev" };
+    let fallback = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") { Some("stable") => "Valimart Harness", Some("beta") => "Valimart Harness Preview", _ => "Valimart Harness Dev" };
     option_env!("OPENCODE_RUNE_WINDOW_TITLE").unwrap_or(fallback)
 }
 
@@ -585,7 +585,7 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
                 if fallback {
                     Ready::default()
                 } else {
-                    let msg = start_err.unwrap_or_else(|| format!("No OpenCode server responded at {}", actual.base));
+                    let msg = start_err.unwrap_or_else(|| format!("No Valimart Harness server responded at {}", actual.base));
                     Ready { server: Some(actual), first: Some(Err(msg)), ..Default::default() }
                 }
             } else {

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 const THEME_SRC: &str = "../../apps/desktop/assets/theme.json";
 const THEMES_SRC: &str = "../../apps/desktop/assets/themes.json";
 const DEFAULT_THEME_ID: &str = "oc-2";
-const DEFAULT_THEME_NAME_JSON: &[u8] = b"\"OpenCode\"";
+const DEFAULT_THEME_NAME_JSON: &[u8] = b"\"Valimart\"";
 
 enum State {
     Outside,

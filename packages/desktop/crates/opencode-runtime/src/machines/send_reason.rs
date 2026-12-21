@@ -5,10 +5,10 @@ use opencode_kit::wire_error::{WireError, WireKind};
 /// What an error says when it proves nothing about the prompt (a read that didn't parse, say).
 pub const NO_RECEIPT: &str = "no delivery receipt";
 pub const SIGN_IN_PAGE: &str = "the network sent it to a sign-in page";
-pub const WEB_PAGE: &str = "the network answered with a web page, not OpenCode";
-pub const NOT_OPENCODE: &str = "the answer didn't come from OpenCode";
+pub const WEB_PAGE: &str = "the network answered with a web page, not Valimart Harness";
+pub const NOT_OPENCODE: &str = "the answer didn't come from Valimart Harness";
 pub const SKILL_LOAD: &str = "couldn't load a skill";
-pub const SIGN_IN: &str = "sign in to OpenCode";
+pub const SIGN_IN: &str = "sign in to Valimart Harness";
 pub const PERMISSION_DENIED: &str = "permission denied";
 pub const SESSION_NOT_FOUND: &str = "session not found";
 pub const SERVER_TIMED_OUT: &str = "server timed out";
@@ -16,9 +16,9 @@ pub const SESSION_REJECTED: &str = "the session rejected this message";
 pub const TOO_LARGE: &str = "message is too large";
 pub const SERVER_BUSY: &str = "server is busy";
 pub const SERVER_ERROR: &str = "server error";
-pub const REJECTED: &str = "OpenCode rejected this message";
+pub const REJECTED: &str = "Valimart Harness rejected this message";
 pub const NO_ANSWER_IN_TIME: &str = "server didn't answer in time";
-pub const UNREACHABLE: &str = "can't reach OpenCode";
+pub const UNREACHABLE: &str = "can't reach Valimart Harness";
 pub const CONNECTION_INTERRUPTED: &str = "connection interrupted";
 pub const WAITING_FOR_CONNECTION: &str = "waiting for connection";
 pub const ATTACHMENT_UNREADABLE: &str = "Couldn't read its attachment";
@@ -29,8 +29,8 @@ pub const COULD_NOT_CONFIRM_WORKTREE: &str = "Couldn't confirm the new worktree"
 pub const SESSION_MISSING: &str = "Session not found";
 
 pub fn words(error: &WireError) -> &'static str {
-    // Something between the app and OpenCode answered (`opencode_kit::wire_error`): a captive
-    // portal or a proxy. It isn't a refusal by OpenCode, so it never reads as one.
+    // Something between the app and Valimart Harness answered (`opencode_kit::wire_error`): a captive
+    // portal or a proxy. It isn't a refusal by Valimart Harness, so it never reads as one.
     match &error.kind {
         WireKind::Redirected { .. } => return SIGN_IN_PAGE,
         WireKind::NotOpenCode { what, .. } if what.contains("text/html") => return WEB_PAGE,

@@ -457,7 +457,7 @@ pub fn fetch_small(url: &str, make_agent: impl FnOnce() -> ureq::Agent) -> Resul
     Ok(body)
 }
 
-const SIDECAR_USER_AGENT: &str = "OpenCode";
+const SIDECAR_USER_AGENT: &str = "ValimartHarness/5.0";
 
 /// Resolves redirect `location` against `current` and validates it against `trust`, rejecting
 /// `file:` targets, any consecutive remote→local hop, or disallowed schemes.

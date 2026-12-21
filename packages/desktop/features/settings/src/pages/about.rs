@@ -1,8 +1,6 @@
-//! Settings › About (`settings/about/about.tsx`): the version (pressing it copies it), the
-//! licence, the wordmark, the credits with the count of other contributors, where it was first
-//! published and illustrated, the site, the trademark, the typefaces, the third-party notices,
-//! the tagline, the MIT and globe marks and the copyright over Anomaly's brush mark, centred in
-//! a 560 pt column.
+//! Settings › About: the version (pressing it copies it), the licence, the Valimart wordmark,
+//! the site, the trademark, the typefaces, the third-party notices, the tagline, the MIT and
+//! globe marks and the copyright over the Valimart petal mark, centred in a 560 pt column.
 
 pub mod notices;
 
@@ -20,51 +18,16 @@ use crate::host::SettingsHost;
 /// `.settings-about-content`: 13 on 20 at 440, -0.04 tracking.
 const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
-/// `FALLBACK_OTHER_CONTRIBUTORS`, until GitHub answers.
-pub const FALLBACK_OTHERS: u32 = 935;
-
-/// The 16 credited writers on Settings › About (hosts subtract `WRITERS_COUNT` from total contributors).
-pub const WRITERS_COUNT: u32 = WRITERS.len() as u32;
-
-const WRITERS: [&str; 16] = [
-    "thdxr", "adamdotdev", "rekram1-node", "kitlangton", "iamdavidhill", "jayair", "fwang", "brendonovich", "nexxeln", "hona", "kommander", "jlongster", "vimtor", "r44vcorp", "simonklee", "arvsrn",
-];
-const ILLUSTRATORS: [&str; 4] = ["usrnk1", "ludvigrask_", "arvsrn", "iamdavidhill"];
-
 static LEGAL: Icon = Icon { name: "about-legal", view: 91.0, body: include_str!("../../assets/legal.svg.body") };
-#[cfg(not(target_arch = "wasm32"))]
-static BRUSH: Icon = Icon { name: "about-anomaly-brush", view: 110.0, body: include_str!("../../assets/anomaly-brush.svg.body") };
+static PETAL: Icon = Icon { name: "about-valimart-petal", view: 64.0, body: include_str!("../../assets/valimart-petal.svg.body") };
 
 fn copy_version(host: &mut dyn SettingsHost, value: &str, tx: &mut Tx) {
     tx.copy(value.to_owned());
     host.mark_copied("settings-about-version", tx);
 }
 
-fn profile(name: &str) -> String {
-    match name {
-        "r44vcorp" => "https://github.com/R44VC0RP".to_owned(),
-        "ludvigrask_" => "https://x.com/ludvigrask_".to_owned(),
-        _ => format!("https://github.com/{name}"),
-    }
-}
-
 fn open_notices(host: &mut dyn SettingsHost, tx: &mut Tx) {
     notices::open(host, tx);
-}
-
-fn credit_line<H: SettingsHost + 'static>(p: &Pal, key: &str, words: String, entries: &[(String, String)]) -> El {
-    let hover = LinkPaint::new().color(p.text).underline(p.text);
-    let mut el = text(words.clone()).key(key.to_owned()).font(BODY).color(p.faint).wrap().align(rune::Align::Center);
-    let mut cursor = 0usize;
-    for (label, url) in entries {
-        if let Some(rel) = words[cursor..].find(label.as_str()) {
-            let start = cursor + rel;
-            let end = start + label.len();
-            el = el.link(Link::new(start..end, url.clone()).role("link").label(label.clone()).hover(hover));
-            cursor = end;
-        }
-    }
-    el.on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
 }
 
 pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
@@ -100,7 +63,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .dir(rune::Direction::Ltr)
         .font(BODY)
         .color(p.faint)
-        .link(Link::new(0..site_words.len(), "https://opencode.ai").role("link").label(site_words).hover(link_hover))
+        .link(Link::new(0..site_words.len(), "https://www.valimart.net").role("link").label(site_words).hover(link_hover))
         .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx));
     let notices_words = t!("settings.about.notices.title");
     let notices = row()
@@ -123,10 +86,10 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
                         .group_opacity(0.0, 1.0),
                 ),
         );
-    build_about_page::<H>(s, p, info.other_contributors, version_button, site, notices)
+    build_about_page::<H>(s, p, version_button, site, notices)
 }
 
-fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, version_button: El, site: El, notices: El) -> El {
+fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, version_button: El, site: El, notices: El) -> El {
     let line = |key: &str, words: &str, faint: bool| {
         text(words.to_owned())
             .key(key.to_owned())
@@ -135,20 +98,11 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
             .wrap()
             .align(rune::Align::Center)
     };
-    let others_label = opencode_i18n::plural!("settings.about.otherContributor", others);
-    let mut writers: Vec<String> = WRITERS.iter().map(|w| (*w).to_owned()).collect();
-    writers.push(others_label.clone());
-    let mut writer_links: Vec<(String, String)> = WRITERS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
-    writer_links.push((others_label, "https://github.com/anomalyco/opencode/graphs/contributors".to_owned()));
-    let illustrator_links: Vec<(String, String)> = ILLUSTRATORS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
     let ink = p.muted;
     let (stem, weak) = (ink.alpha(ink.a * 0.2), ink.alpha(ink.a * 0.2 * 0.3));
     let wordmark = wordmark(&s.settings_pages().wordmark.letters, 178.0 / 234.0, stem, weak).key("settings-about-wordmark");
     let clipped = |key: &str, glyph: rune::IconSource, w: f32, h: f32| el().key(key.to_owned()).size(w, h).clip_soft(0.0).child(icon(glyph, w));
-    #[cfg(not(target_arch = "wasm32"))]
-    let brush = Some(clipped("settings-about-anomaly-brush", (&BRUSH).into(), 126.72, 48.384));
-    #[cfg(target_arch = "wasm32")]
-    let brush = brush_web::icon_for(s.waker()).map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
+    let petal = clipped("settings-about-valimart-petal", (&PETAL).into(), 40.0, 40.0);
     let content = col()
         .key("settings-about-content")
         .w_full()
@@ -160,23 +114,6 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
         .items_center()
         .child(col().key("settings-about-intro").items_center().gap(14.0).child(version_button).child(line("license", t!("settings.about.license"), false)))
         .child(wordmark)
-        .child(
-            col()
-                .key("settings-about-credits")
-                .w_full()
-                .items_center()
-                .gap(16.0)
-                .child(credit_line::<H>(p, "writers", t!("settings.about.writtenByNames", names = opencode_i18n::list(&writers)), &writer_links))
-                .child(credit_line::<H>(p, "illustrators", t!("settings.about.illustratedByNames", names = opencode_i18n::list(&ILLUSTRATORS)), &illustrator_links)),
-        )
-        .child(
-            col()
-                .w_full()
-                .items_center()
-                .gap(16.0)
-                .child(line("published", t!("settings.about.firstPublished"), false))
-                .child(line("illustrated", t!("settings.about.firstIllustrated"), false)),
-        )
         .child(site)
         .child(
             col()
@@ -198,25 +135,26 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
                 .items_center()
                 .gap(12.0)
                 .child(line("copyright", t!("settings.about.copyright"), false))
-                .children(brush),
+                .child(petal),
         );
     col().key("settings-about").w_full().px(24.0).items_center().child(content)
 }
 
-/// The wordmark's letters, as `AnimatedWordmark` spells it: o p e n c o d e.
-const TARGET: [u8; 8] = [0, 1, 2, 3, 4, 0, 5, 2];
-/// The letters a scramble draws from: o, p, e, n, c, d.
-const CHOICES: u8 = 6;
+/// The wordmark's letters, as `AnimatedWordmark` spells it: V A L I M A R T.
+const TARGET: [u8; 8] = [0, 1, 2, 3, 4, 1, 5, 6];
+/// The letters a scramble draws from: V, A, L, I, M, R, T.
+const CHOICES: u8 = 7;
 /// Each letter's rects in its 24 by 42 cell (`settings-about-letter-*`), `true` for its shadow.
 type LetterRect = (u8, u8, u8, u8, bool);
 
-const LETTERS: [&[LetterRect]; 6] = [
-    &[(0, 6, 24, 6, false), (0, 12, 6, 24, false), (18, 12, 6, 24, false), (6, 30, 12, 6, false), (6, 18, 12, 12, true)],
-    &[(0, 6, 24, 6, false), (0, 12, 6, 30, false), (18, 12, 6, 24, false), (6, 30, 12, 6, false), (6, 18, 12, 12, true)],
-    &[(0, 6, 24, 6, false), (0, 12, 6, 24, false), (18, 12, 6, 12, false), (6, 18, 12, 6, false), (6, 30, 18, 6, false), (6, 24, 18, 6, true)],
-    &[(0, 6, 18, 6, false), (0, 12, 6, 24, false), (18, 12, 6, 24, false), (6, 18, 12, 18, true)],
-    &[(0, 6, 24, 6, false), (0, 12, 6, 18, false), (0, 30, 24, 6, false), (6, 18, 18, 12, true)],
-    &[(0, 6, 18, 6, false), (18, 0, 6, 36, false), (0, 12, 6, 24, false), (6, 30, 12, 6, false), (6, 18, 12, 12, true)],
+const LETTERS: [&[LetterRect]; 7] = [
+    &[(0, 6, 6, 30, false), (18, 6, 6, 30, false), (6, 36, 12, 6, false)],
+    &[(6, 6, 12, 6, false), (0, 12, 6, 12, false), (18, 12, 6, 12, false), (0, 24, 24, 6, false), (0, 30, 6, 12, false), (18, 30, 6, 12, false)],
+    &[(0, 6, 6, 30, false), (0, 36, 24, 6, false)],
+    &[(0, 6, 24, 6, false), (6, 12, 12, 24, false), (0, 36, 24, 6, false)],
+    &[(0, 6, 6, 6, false), (18, 6, 6, 6, false), (0, 12, 24, 12, false), (0, 24, 6, 18, false), (18, 24, 6, 18, false)],
+    &[(0, 6, 18, 6, false), (0, 12, 6, 12, false), (18, 12, 6, 12, false), (0, 24, 18, 6, false), (0, 30, 6, 12, false), (18, 30, 6, 12, false)],
+    &[(0, 6, 24, 6, false), (6, 12, 12, 30, false)],
 ];
 /// A scramble's step (`tick * 75` ms).
 const TICK: f64 = 0.075;
@@ -230,8 +168,6 @@ pub struct Wordmark {
     scramble: Scramble,
     /// Interior-mutable so idle `poll` frames update the clock without dirtying `SETTINGS_PAGES`.
     clock: Cell<f64>,
-    #[cfg(target_arch = "wasm32")]
-    brush_rev: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -258,8 +194,6 @@ impl Default for Wordmark {
             letters: TARGET,
             scramble: Scramble::Still,
             clock: Cell::new(0.0),
-            #[cfg(target_arch = "wasm32")]
-            brush_rev: 0,
         }
     }
 }
@@ -272,7 +206,7 @@ impl Wordmark {
 
     /// Formats the current 8 letters as a string (for diagnostic traces).
     pub fn letters_string(&self) -> String {
-        const NAMES: [char; 6] = ['o', 'p', 'e', 'n', 'c', 'd'];
+        const NAMES: [char; 7] = ['V', 'A', 'L', 'I', 'M', 'R', 'T'];
         self.letters.iter().map(|&l| NAMES[usize::from(l) % NAMES.len()]).collect()
     }
 
@@ -346,7 +280,7 @@ fn pick(next_unit: &mut impl FnMut(u64) -> f64, seed: u64, below: u8) -> u8 {
 /// Runs the scramble on the app's clock: an opening's first letters, then each tick's.
 pub fn poll(s: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
     #[cfg(target_arch = "wasm32")]
-    let web_changed = poll_web_assets(s, tx);
+    let web_changed = poll_notices(s, tx);
     #[cfg(not(target_arch = "wasm32"))]
     let web_changed = false;
     let reduced = s.reduced_motion();
@@ -375,158 +309,12 @@ pub fn poll(s: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn request_brush_on_open(waker: Option<rune::Waker>) {
-    brush_web::request_on_open(waker);
-}
-
-#[cfg(target_arch = "wasm32")]
-fn poll_web_assets(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
-    let mut changed = false;
-    let rev = brush_web::revision();
-    if s.settings_pages().wordmark.brush_rev != rev {
-        s.settings_pages_mut().wordmark.brush_rev = rev;
-        changed = true;
-    }
-    if notices::poll(s) {
-        changed = true;
-    }
+fn poll_notices(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
+    let changed = notices::poll(s);
     if changed {
         tx.instant();
     }
     changed
-}
-
-#[cfg(target_arch = "wasm32")]
-mod brush_web {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Mutex, PoisonError};
-
-    use rune::{OwnedIcon, SvgLimits, Waker};
-
-    const URL: &str = "assets/anomaly-brush.svg.body";
-    /// Leaves room for the `<svg viewBox="0 0 110 110">...</svg>` wrapper within `LIMITS.max_svg_bytes`.
-    const MAX_BYTES: u64 = (256 * 1024 - 64) as u64;
-    /// Restricted sanitizer limits sized for `anomaly-brush.svg.body` (~92.5 KiB, 5 paths, max 2,411 cmds).
-    const LIMITS: SvgLimits = SvgLimits {
-        max_svg_bytes: 256 * 1024,
-        max_output_bytes: 256 * 1024,
-        max_path_bytes: 64 * 1024,
-        max_path_commands: 4096,
-        ..SvgLimits::DEFAULT_ICON
-    };
-
-    enum State {
-        Unloaded,
-        Loading(Option<Waker>),
-        Ready(OwnedIcon),
-        Failed,
-    }
-
-    enum Event {
-        Request(Option<Waker>),
-        Retry(Option<Waker>),
-        Loaded(OwnedIcon),
-        Failed,
-    }
-
-    enum Effect {
-        None,
-        Fetch,
-        Wake(Option<Waker>),
-    }
-
-    fn step(state: &mut State, event: Event) -> Effect {
-        match (std::mem::replace(state, State::Unloaded), event) {
-            (State::Unloaded, Event::Request(waker) | Event::Retry(waker))
-            | (State::Failed, Event::Retry(waker)) => {
-                *state = State::Loading(waker);
-                Effect::Fetch
-            }
-            (State::Loading(existing), Event::Request(waker) | Event::Retry(waker)) => {
-                *state = State::Loading(waker.or(existing));
-                Effect::None
-            }
-            (State::Loading(waker), Event::Loaded(icon)) => {
-                *state = State::Ready(icon);
-                Effect::Wake(waker)
-            }
-            (State::Loading(_), Event::Failed) => {
-                *state = State::Failed;
-                Effect::None
-            }
-            (cur, _) => {
-                *state = cur;
-                Effect::None
-            }
-        }
-    }
-
-    static STATE: Mutex<State> = Mutex::new(State::Unloaded);
-    static REV: AtomicU64 = AtomicU64::new(0);
-
-    pub(super) fn revision() -> u64 {
-        REV.load(Ordering::Acquire)
-    }
-
-    pub(super) fn request_on_open(waker: Option<Waker>) {
-        let effect = {
-            let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            step(&mut state, Event::Retry(waker))
-        };
-        if matches!(effect, Effect::Fetch) {
-            spawn_fetch();
-        }
-    }
-
-    pub(super) fn icon_for(waker: Option<Waker>) -> Option<OwnedIcon> {
-        let effect = {
-            let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            if let State::Ready(ic) = &*state {
-                return Some(ic.clone());
-            }
-            step(&mut state, Event::Request(waker))
-        };
-        if matches!(effect, Effect::Fetch) {
-            spawn_fetch();
-        }
-        None
-    }
-
-    fn spawn_fetch() {
-        let started = opencode_kit::async_task::spawn_async("about-brush", async {
-            let fetched = opencode_kit::client::Server::anonymous("")
-                .get_bytes_with_limit(URL, MAX_BYTES)
-                .await
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .and_then(|body| {
-                    let trimmed = body.trim();
-                    if trimmed.is_empty() {
-                        return None;
-                    }
-                    let wrapped = ["<svg viewBox=\"0 0 110 110\">", trimmed, "</svg>"].concat();
-                    OwnedIcon::from_restricted_svg_with_limits("about-anomaly-brush", &wrapped, &LIMITS).ok()
-                });
-            let event = match fetched {
-                Some(ic) => Event::Loaded(ic),
-                None => Event::Failed,
-            };
-            let effect = {
-                let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-                step(&mut state, event)
-            };
-            if let Effect::Wake(waker) = effect {
-                REV.fetch_add(1, Ordering::Release);
-                if let Some(wake) = waker {
-                    wake();
-                }
-            }
-        });
-        if started.is_err() {
-            let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            drop(step(&mut state, Event::Failed));
-        }
-    }
 }
 
 /// The wordmark spelling `letters`, `k` points a unit of its 234 by 42 grid, each letter 30 on.

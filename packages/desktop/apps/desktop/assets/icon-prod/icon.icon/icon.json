@@ -1,10 +1,10 @@
 {
   "groups": [
     {
-      "name": "OpenCode",
+      "name": "Valimart Harness",
       "layers": [
         {
-          "name": "OpenCode",
+          "name": "Valimart Harness",
           "image-name": "icon.png",
           "glass": false
         }

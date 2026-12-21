@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "OpenCode",
-  "short_name": "OpenCode",
+  "name": "Valimart Harness",
+  "short_name": "Valimart",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
